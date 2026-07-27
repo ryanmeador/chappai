@@ -4,6 +4,9 @@ use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 
+#[cfg(test)]
+pub static PORT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 pub fn next_project_slot(registry: &Registry) -> Option<u16> {
     let layout = &registry.settings.ports;
     let capacity = (layout.primary_end - layout.base) / layout.project_stride + 1;
@@ -93,6 +96,7 @@ mod tests {
 
     #[test]
     fn allocates_project_and_worktree_blocks() {
+        let _guard = PORT_TEST_LOCK.lock().unwrap();
         let mut registry = Registry::default();
         let now = Utc::now();
         let project_id = Uuid::new_v4();
@@ -126,6 +130,7 @@ mod tests {
 
     #[test]
     fn falls_back_when_primary_block_is_full() {
+        let _guard = PORT_TEST_LOCK.lock().unwrap();
         let mut registry = Registry::default();
         let workspace_id = Uuid::new_v4();
         let now = Utc::now();

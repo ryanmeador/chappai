@@ -62,6 +62,7 @@ impl Default for PortLayout {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 pub struct CaddySettings {
+    #[serde(default = "default_caddy_admin_url")]
     pub admin_url: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub server: Option<String>,
@@ -72,11 +73,15 @@ pub struct CaddySettings {
 impl Default for CaddySettings {
     fn default() -> Self {
         Self {
-            admin_url: "http://localhost:2019".to_owned(),
+            admin_url: default_caddy_admin_url(),
             server: None,
             public_origin: None,
         }
     }
+}
+
+fn default_caddy_admin_url() -> String {
+    "http://localhost:2019".to_owned()
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

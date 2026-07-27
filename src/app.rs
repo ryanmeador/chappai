@@ -1,0 +1,627 @@
+use crate::config::{GlobalConfig, ProjectConfig};
+use crate::env_file;
+use crate::git;
+use crate::model::{Alias, Exposure, Project, Registry, Service, Workspace};
+use crate::paths::AppPaths;
+use crate::ports::{
+    allocate_shared_service, allocate_workspace_service, next_project_slot, next_workspace_slot,
+};
+use crate::registry::RegistryStore;
+use anyhow::{Context, Result, bail};
+use chrono::Utc;
+use std::collections::HashSet;
+use std::path::{Path, PathBuf};
+use uuid::Uuid;
+
+#[derive(Clone, Debug)]
+pub struct App {
+    paths: AppPaths,
+    store: RegistryStore,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProvisionOptions {
+    pub path: PathBuf,
+    pub project_name: Option<String>,
+    pub workspace_name: Option<String>,
+}
+
+#[derive(Clone, Debug)]
+pub struct ProvisionResult {
+    pub project: Project,
+    pub workspace: Workspace,
+    pub services: Vec<Service>,
+    pub env_path: PathBuf,
+}
+
+#[derive(Clone, Debug)]
+pub struct SharedServiceOptions {
+    pub name: String,
+    pub port: Option<u16>,
+    pub target_host: String,
+    pub aliases: Vec<String>,
+    pub remote_aliases: Vec<String>,
+    pub expose: bool,
+}
+
+impl App {
+    pub fn new(paths: AppPaths) -> Self {
+        let store = RegistryStore::new(paths.clone());
+        Self { paths, store }
+    }
+
+    pub fn provision(&self, options: ProvisionOptions) -> Result<ProvisionResult> {
+        let requested_path = std::fs::canonicalize(&options.path)
+            .with_context(|| format!("resolve workspace path {}", options.path.display()))?;
+        let git_context = git::discover(&requested_path);
+        let root = git_context
+            .as_ref()
+            .map(|context| context.root.clone())
+            .unwrap_or(requested_path);
+        let config_path = root.join("chappai.yaml");
+        let config = ProjectConfig::load(&config_path)?;
+        let has_explicit_project = options.project_name.is_some() || config.project.name.is_some();
+        let project_name = slug(
+            options
+                .project_name
+                .clone()
+                .or_else(|| config.project.name.clone())
+                .or_else(|| {
+                    root.file_name()
+                        .map(|name| name.to_string_lossy().into_owned())
+                })
+                .as_deref()
+                .context("could not determine project name")?,
+        )?;
+        let workspace_name = slug(
+            options
+                .workspace_name
+                .or_else(|| config.workspace.name.clone())
+                .or_else(|| {
+                    git_context
+                        .as_ref()
+                        .and_then(|context| context.branch.clone())
+                })
+                .unwrap_or_else(|| "default".to_owned())
+                .as_str(),
+        )?;
+        let project_key = git_context
+            .as_ref()
+            .and_then(|context| context.metadata.remote_url.clone())
+            .map(|remote| format!("git:{remote}"))
+            .or_else(|| {
+                git_context
+                    .as_ref()
+                    .map(|context| format!("git-dir:{}", context.metadata.common_dir))
+            })
+            .unwrap_or_else(|| {
+                if has_explicit_project {
+                    format!("configured:{project_name}")
+                } else {
+                    format!("path:{}", root.display())
+                }
+            });
+        let workspace_key = format!("path:{}", root.display());
+        let global_config = GlobalConfig::load(&self.paths.global_config())?;
+
+        let (project, workspace, services) = self.store.update(|registry| {
+            global_config.apply_to(&mut registry.settings);
+            let project = upsert_project(registry, &project_key, &project_name);
+            let workspace = upsert_workspace(
+                registry,
+                &workspace_key,
+                &workspace_name,
+                &root,
+                &project,
+                git_context.as_ref().map(|context| context.metadata.clone()),
+            )?;
+            let services = upsert_workspace_services(registry, &config, &project, &workspace)?;
+            validate_aliases(registry)?;
+            Ok((project, workspace, services))
+        })?;
+
+        let env_path = env_file::write(&root, &config, &project, &workspace, &services)?;
+        Ok(ProvisionResult {
+            project,
+            workspace,
+            services,
+            env_path,
+        })
+    }
+
+    pub fn regenerate_env(&self, path: &Path) -> Result<PathBuf> {
+        let canonical = std::fs::canonicalize(path)
+            .with_context(|| format!("resolve workspace path {}", path.display()))?;
+        let git_context = git::discover(&canonical);
+        let root = git_context.map(|context| context.root).unwrap_or(canonical);
+        let registry = self.store.read()?;
+        let workspace = registry
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.path == root.to_string_lossy())
+            .context("workspace is not registered")?;
+        let project = registry
+            .projects
+            .iter()
+            .find(|project| project.id == workspace.project_id)
+            .context("workspace project is missing from registry")?;
+        let services: Vec<_> = registry
+            .services
+            .iter()
+            .filter(|service| service.workspace_id == Some(workspace.id))
+            .cloned()
+            .collect();
+        let config = ProjectConfig::load(&root.join("chappai.yaml"))?;
+        env_file::write(&root, &config, project, workspace, &services)
+    }
+
+    pub fn release_workspace(&self, path: &Path) -> Result<usize> {
+        let canonical = std::fs::canonicalize(path)
+            .with_context(|| format!("resolve workspace path {}", path.display()))?;
+        let git_context = git::discover(&canonical);
+        let root = git_context.map(|context| context.root).unwrap_or(canonical);
+        self.store.update(|registry| {
+            let workspace = registry
+                .workspaces
+                .iter()
+                .find(|workspace| workspace.path == root.to_string_lossy())
+                .cloned()
+                .context("workspace is not registered")?;
+            let before = registry.services.len();
+            registry
+                .services
+                .retain(|service| service.workspace_id != Some(workspace.id));
+            registry.workspaces.retain(|item| item.id != workspace.id);
+            Ok(before - registry.services.len())
+        })
+    }
+
+    pub fn add_shared_service(&self, options: SharedServiceOptions) -> Result<Service> {
+        let name = slug(&options.name)?;
+        let global_config = GlobalConfig::load(&self.paths.global_config())?;
+        self.store.update(|registry| {
+            global_config.apply_to(&mut registry.settings);
+            let now = Utc::now();
+            if let Some(index) = registry
+                .services
+                .iter()
+                .position(|service| service.workspace_id.is_none() && service.name == name)
+            {
+                let current_port = registry.services[index].port;
+                let port = options.port.unwrap_or(current_port);
+                ensure_port_unclaimed(registry, port, Some(registry.services[index].id))?;
+                let service = &mut registry.services[index];
+                service.port = port;
+                service.target_host = options.target_host.clone();
+                service.aliases = shared_aliases(&name, &options);
+                service.exposure = if options.expose {
+                    Exposure::Local
+                } else {
+                    Exposure::None
+                };
+                service.updated_at = now;
+                let result = service.clone();
+                validate_aliases(registry)?;
+                return Ok(result);
+            }
+
+            let port = if let Some(port) = options.port {
+                ensure_port_unclaimed(registry, port, None)?;
+                port
+            } else {
+                allocate_shared_service(registry, &format!("shared:{name}"))?
+            };
+            let service = Service {
+                id: Uuid::new_v4(),
+                workspace_id: None,
+                name: name.clone(),
+                port,
+                target_host: options.target_host.clone(),
+                primary_port: false,
+                aliases: shared_aliases(&name, &options),
+                exposure: if options.expose {
+                    Exposure::Local
+                } else {
+                    Exposure::None
+                },
+                health: None,
+                created_at: now,
+                updated_at: now,
+            };
+            registry.services.push(service.clone());
+            validate_aliases(registry)?;
+            Ok(service)
+        })
+    }
+
+    pub fn remove_shared_service(&self, name: &str) -> Result<()> {
+        let name = slug(name)?;
+        self.store.update(|registry| {
+            let before = registry.services.len();
+            registry
+                .services
+                .retain(|service| !(service.workspace_id.is_none() && service.name == name));
+            if before == registry.services.len() {
+                bail!("shared service {name} is not registered");
+            }
+            Ok(())
+        })
+    }
+
+    pub fn list_text(&self) -> Result<String> {
+        let registry = self.store.read()?;
+        let mut output = String::new();
+        for service in registry
+            .services
+            .iter()
+            .filter(|service| service.workspace_id.is_none())
+        {
+            output.push_str(&format!("shared\t{}\t{}\n", service.name, service.port));
+        }
+        for project in &registry.projects {
+            for workspace in registry
+                .workspaces
+                .iter()
+                .filter(|workspace| workspace.project_id == project.id)
+            {
+                for service in registry
+                    .services
+                    .iter()
+                    .filter(|service| service.workspace_id == Some(workspace.id))
+                {
+                    output.push_str(&format!(
+                        "{}.{}\t{}\t{}\n",
+                        workspace.name, project.name, service.name, service.port
+                    ));
+                }
+            }
+        }
+        Ok(output)
+    }
+}
+
+fn upsert_project(registry: &mut Registry, key: &str, name: &str) -> Project {
+    let now = Utc::now();
+    if let Some(project) = registry
+        .projects
+        .iter_mut()
+        .find(|project| project.key == key)
+    {
+        project.name = name.to_owned();
+        project.updated_at = now;
+        return project.clone();
+    }
+    let project = Project {
+        id: Uuid::new_v4(),
+        key: key.to_owned(),
+        name: name.to_owned(),
+        slot: next_project_slot(registry),
+        created_at: now,
+        updated_at: now,
+    };
+    registry.projects.push(project.clone());
+    project
+}
+
+fn upsert_workspace(
+    registry: &mut Registry,
+    key: &str,
+    name: &str,
+    root: &Path,
+    project: &Project,
+    git: Option<crate::model::GitMetadata>,
+) -> Result<Workspace> {
+    let now = Utc::now();
+    if let Some(workspace) = registry
+        .workspaces
+        .iter_mut()
+        .find(|workspace| workspace.key == key)
+    {
+        if workspace.project_id != project.id {
+            bail!("workspace is already registered to a different project");
+        }
+        workspace.name = name.to_owned();
+        workspace.git = git;
+        workspace.updated_at = now;
+        return Ok(workspace.clone());
+    }
+    let workspace = Workspace {
+        id: Uuid::new_v4(),
+        key: key.to_owned(),
+        project_id: project.id,
+        name: name.to_owned(),
+        path: root.to_string_lossy().into_owned(),
+        slot: next_workspace_slot(registry, project.id),
+        git,
+        created_at: now,
+        updated_at: now,
+    };
+    registry.workspaces.push(workspace.clone());
+    Ok(workspace)
+}
+
+fn upsert_workspace_services(
+    registry: &mut Registry,
+    config: &ProjectConfig,
+    project: &Project,
+    workspace: &Workspace,
+) -> Result<Vec<Service>> {
+    let declared: HashSet<_> = config
+        .services
+        .keys()
+        .map(|name| slug(name))
+        .collect::<Result<_>>()?;
+    registry.services.retain(|service| {
+        service.workspace_id != Some(workspace.id) || declared.contains(&service.name)
+    });
+    let mut services = Vec::new();
+    for (configured_name, service_config) in &config.services {
+        let name = slug(configured_name)?;
+        let now = Utc::now();
+        let alias = service_config
+            .hostname
+            .clone()
+            .unwrap_or_else(|| format!("{name}.{}.{}.localhost", workspace.name, project.name));
+        let mut aliases = if service_config.expose {
+            vec![Alias {
+                hostname: normalize_hostname(&alias),
+                local_only: true,
+            }]
+        } else {
+            Vec::new()
+        };
+        aliases.extend(service_config.remote_aliases.iter().map(|hostname| Alias {
+            hostname: normalize_hostname(hostname),
+            local_only: false,
+        }));
+
+        if let Some(index) = registry
+            .services
+            .iter()
+            .position(|service| service.workspace_id == Some(workspace.id) && service.name == name)
+        {
+            let current_port = registry.services[index].port;
+            let port = service_config.port.unwrap_or(current_port);
+            ensure_port_unclaimed(registry, port, Some(registry.services[index].id))?;
+            let service = &mut registry.services[index];
+            service.port = port;
+            if service_config.port.is_some() {
+                service.primary_port = false;
+            }
+            service.target_host = service_config.target_host.clone();
+            service.aliases = aliases;
+            service.exposure = exposure(service_config.expose, &service_config.remote_aliases);
+            service.health = service_config.health.clone();
+            service.updated_at = now;
+            services.push(service.clone());
+            continue;
+        }
+
+        let (port, primary_port) = if let Some(port) = service_config.port {
+            ensure_port_unclaimed(registry, port, None)?;
+            (port, false)
+        } else {
+            allocate_workspace_service(
+                registry,
+                project.slot,
+                workspace.slot,
+                &format!("{}/{}/{}", project.key, workspace.key, name),
+            )?
+        };
+        let service = Service {
+            id: Uuid::new_v4(),
+            workspace_id: Some(workspace.id),
+            name,
+            port,
+            target_host: service_config.target_host.clone(),
+            primary_port,
+            aliases,
+            exposure: exposure(service_config.expose, &service_config.remote_aliases),
+            health: service_config.health.clone(),
+            created_at: now,
+            updated_at: now,
+        };
+        registry.services.push(service.clone());
+        services.push(service);
+    }
+    Ok(services)
+}
+
+fn exposure(local: bool, remote_aliases: &[String]) -> Exposure {
+    if !remote_aliases.is_empty() {
+        Exposure::Remote
+    } else if local {
+        Exposure::Local
+    } else {
+        Exposure::None
+    }
+}
+
+fn shared_aliases(name: &str, options: &SharedServiceOptions) -> Vec<Alias> {
+    let mut aliases: Vec<_> = if options.expose {
+        if options.aliases.is_empty() {
+            vec![Alias {
+                hostname: format!("{name}.localhost"),
+                local_only: true,
+            }]
+        } else {
+            options
+                .aliases
+                .iter()
+                .map(|hostname| Alias {
+                    hostname: normalize_hostname(hostname),
+                    local_only: true,
+                })
+                .collect()
+        }
+    } else {
+        Vec::new()
+    };
+    aliases.extend(options.remote_aliases.iter().map(|hostname| Alias {
+        hostname: normalize_hostname(hostname),
+        local_only: false,
+    }));
+    aliases
+}
+
+fn ensure_port_unclaimed(registry: &Registry, port: u16, except: Option<Uuid>) -> Result<()> {
+    if let Some(service) = registry
+        .services
+        .iter()
+        .find(|service| service.port == port && Some(service.id) != except)
+    {
+        bail!(
+            "port {port} is already assigned to service {}",
+            service.name
+        );
+    }
+    Ok(())
+}
+
+fn validate_aliases(registry: &Registry) -> Result<()> {
+    let mut aliases = HashSet::new();
+    for service in &registry.services {
+        for alias in &service.aliases {
+            if !aliases.insert(alias.hostname.clone()) {
+                bail!("hostname {} is assigned more than once", alias.hostname);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn normalize_hostname(value: &str) -> String {
+    value
+        .trim()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .trim_end_matches('/')
+        .to_ascii_lowercase()
+}
+
+fn slug(value: &str) -> Result<String> {
+    let mut slug = String::new();
+    let mut separator = false;
+    for character in value.to_ascii_lowercase().chars() {
+        if character.is_ascii_alphanumeric() {
+            slug.push(character);
+            separator = false;
+        } else if !separator && !slug.is_empty() {
+            slug.push('-');
+            separator = true;
+        }
+    }
+    while slug.ends_with('-') {
+        slug.pop();
+    }
+    if slug.is_empty() {
+        bail!("name {value:?} does not contain any hostname-safe characters");
+    }
+    Ok(slug)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn app(temporary: &tempfile::TempDir) -> App {
+        App::new(AppPaths {
+            data_dir: temporary.path().join("data"),
+            config_dir: temporary.path().join("config"),
+        })
+    }
+
+    #[test]
+    fn provisions_a_non_git_workspace_and_renders_cross_service_env() {
+        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("chappai.yaml"),
+            r#"version: 1
+project:
+  name: myapp
+workspace:
+  name: fix-auth
+services:
+  api:
+    expose: true
+  web:
+    expose: true
+    env:
+      API_URL: ${services.api.url}
+"#,
+        )
+        .unwrap();
+
+        let result = app(&temporary)
+            .provision(ProvisionOptions {
+                path: workspace.clone(),
+                project_name: None,
+                workspace_name: None,
+            })
+            .unwrap();
+
+        assert_eq!(result.services[0].port, 3000);
+        assert_eq!(result.services[1].port, 3001);
+        assert_eq!(
+            result.services[0].aliases[0].hostname,
+            "api.fix-auth.myapp.localhost"
+        );
+        let contents = fs::read_to_string(workspace.join(".env.chappai")).unwrap();
+        assert!(contents.contains("API_URL=http://api.fix-auth.myapp.localhost"));
+        assert!(contents.contains("CHAPPAI_WEB_PORT=3001"));
+    }
+
+    #[test]
+    fn shared_service_does_not_belong_to_a_workspace() {
+        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let service = app(&temporary)
+            .add_shared_service(SharedServiceOptions {
+                name: "OpenCode".into(),
+                port: Some(4096),
+                target_host: "127.0.0.1".into(),
+                aliases: Vec::new(),
+                remote_aliases: Vec::new(),
+                expose: true,
+            })
+            .unwrap();
+        assert_eq!(service.workspace_id, None);
+        assert_eq!(service.aliases[0].hostname, "opencode.localhost");
+    }
+
+    #[test]
+    fn groups_workspace_blocks_within_stable_project_blocks() {
+        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let app = app(&temporary);
+        let cases = [
+            ("one-a", "one", "a", 3000),
+            ("one-b", "one", "b", 3010),
+            ("two-a", "two", "a", 3100),
+        ];
+
+        for (directory, project, workspace, expected_port) in cases {
+            let path = temporary.path().join(directory);
+            fs::create_dir(&path).unwrap();
+            fs::write(
+                path.join("chappai.yaml"),
+                format!(
+                    "version: 1\nproject:\n  name: {project}\nworkspace:\n  name: {workspace}\nservices:\n  web:\n    expose: true\n"
+                ),
+            )
+            .unwrap();
+            let result = app
+                .provision(ProvisionOptions {
+                    path,
+                    project_name: None,
+                    workspace_name: None,
+                })
+                .unwrap();
+            assert_eq!(result.services[0].port, expected_port);
+        }
+    }
+}
