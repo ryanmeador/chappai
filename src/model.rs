@@ -68,6 +68,10 @@ pub struct CaddySettings {
     pub server: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub public_origin: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_server: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_origin: Option<String>,
 }
 
 impl Default for CaddySettings {
@@ -76,6 +80,8 @@ impl Default for CaddySettings {
             admin_url: default_caddy_admin_url(),
             server: None,
             public_origin: None,
+            resolved_server: None,
+            resolved_origin: None,
         }
     }
 }

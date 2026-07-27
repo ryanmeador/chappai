@@ -11,6 +11,7 @@ pub fn write(
     project: &Project,
     workspace: &Workspace,
     services: &[Service],
+    origin_template: Option<&str>,
 ) -> Result<PathBuf> {
     let destination = root.join(
         config
@@ -24,7 +25,7 @@ pub fn write(
     std::fs::create_dir_all(parent)
         .with_context(|| format!("create environment directory {}", parent.display()))?;
 
-    let values = render(config, project, workspace, services)?;
+    let values = render(config, project, workspace, services, origin_template)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
         .with_context(|| format!("create temporary file in {}", parent.display()))?;
     {
@@ -47,6 +48,7 @@ fn render(
     project: &Project,
     workspace: &Workspace,
     services: &[Service],
+    origin_template: Option<&str>,
 ) -> Result<BTreeMap<String, String>> {
     let mut context = BTreeMap::new();
     context.insert("project.name".to_owned(), project.name.clone());
@@ -63,7 +65,7 @@ fn render(
         let url = service
             .aliases
             .first()
-            .map(|alias| format!("http://{}", alias.hostname))
+            .map(|alias| service_url(&alias.hostname, origin_template))
             .unwrap_or_else(|| format!("http://{}:{}", service.target_host, service.port));
         context.insert(format!("{prefix}.port"), service.port.to_string());
         context.insert(format!("{prefix}.host"), hostname.clone());
@@ -100,6 +102,12 @@ fn render(
         }
     }
     Ok(values)
+}
+
+fn service_url(hostname: &str, origin_template: Option<&str>) -> String {
+    origin_template
+        .unwrap_or("http://{host}")
+        .replace("{host}", hostname)
 }
 
 fn interpolate(template: &str, context: &BTreeMap<String, String>) -> Result<String> {

@@ -27,7 +27,11 @@ impl GlobalConfig {
             ports.apply_to(&mut settings.ports);
         }
         if let Some(caddy) = &self.caddy {
+            let resolved_server = settings.caddy.resolved_server.clone();
+            let resolved_origin = settings.caddy.resolved_origin.clone();
             settings.caddy = caddy.clone();
+            settings.caddy.resolved_server = resolved_server;
+            settings.caddy.resolved_origin = resolved_origin;
         }
     }
 }

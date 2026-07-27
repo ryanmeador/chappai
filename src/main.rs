@@ -1,5 +1,6 @@
 use anyhow::Result;
 use chappai::app::{App, ProvisionOptions, SharedServiceOptions};
+use chappai::caddy::SyncOptions;
 use chappai::paths::AppPaths;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -26,6 +27,10 @@ enum Command {
         command: ServiceCommand,
     },
     List,
+    Caddy {
+        #[command(subcommand)]
+        command: CaddyCommand,
+    },
     Env {
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -38,6 +43,8 @@ enum WorkspaceCommand {
     Release {
         #[arg(long, default_value = ".")]
         path: PathBuf,
+        #[arg(long)]
+        no_caddy: bool,
     },
 }
 
@@ -49,6 +56,25 @@ struct ProvisionArgs {
     project: Option<String>,
     #[arg(long)]
     name: Option<String>,
+    #[arg(long)]
+    no_caddy: bool,
+}
+
+#[derive(Debug, Subcommand)]
+enum CaddyCommand {
+    Sync(CaddyArgs),
+}
+
+#[derive(Debug, Args, Default)]
+struct CaddyArgs {
+    #[arg(long)]
+    admin: Option<String>,
+    #[arg(long)]
+    server: Option<String>,
+    #[arg(long)]
+    public_origin: Option<String>,
+    #[arg(long)]
+    allow_remote_admin: bool,
 }
 
 #[derive(Debug, Subcommand)]
@@ -65,9 +91,13 @@ enum ServiceCommand {
         remote_alias: Vec<String>,
         #[arg(long)]
         no_expose: bool,
+        #[arg(long)]
+        no_caddy: bool,
     },
     Remove {
         name: String,
+        #[arg(long)]
+        no_caddy: bool,
     },
 }
 
@@ -92,6 +122,7 @@ fn run() -> Result<()> {
     match cli.command {
         Command::Workspace { command } => match command {
             WorkspaceCommand::Provision(arguments) => {
+                let no_caddy = arguments.no_caddy;
                 let result = app.provision(ProvisionOptions {
                     path: arguments.path,
                     project_name: arguments.project,
@@ -112,10 +143,16 @@ fn run() -> Result<()> {
                     );
                 }
                 println!("env\t{}", result.env_path.display());
+                if !no_caddy {
+                    sync_or_warn(&app);
+                }
             }
-            WorkspaceCommand::Release { path } => {
+            WorkspaceCommand::Release { path, no_caddy } => {
                 let count = app.release_workspace(&path)?;
                 println!("released workspace and {count} services");
+                if !no_caddy {
+                    sync_or_warn(&app);
+                }
             }
         },
         Command::Service { command } => match command {
@@ -126,6 +163,7 @@ fn run() -> Result<()> {
                 alias,
                 remote_alias,
                 no_expose,
+                no_caddy,
             } => {
                 let service = app.add_shared_service(SharedServiceOptions {
                     name,
@@ -141,13 +179,39 @@ fn run() -> Result<()> {
                     service.port,
                     service_url(&service)
                 );
+                if !no_caddy {
+                    sync_or_warn(&app);
+                }
             }
-            ServiceCommand::Remove { name } => {
+            ServiceCommand::Remove { name, no_caddy } => {
                 app.remove_shared_service(&name)?;
                 println!("removed {name}");
+                if !no_caddy {
+                    sync_or_warn(&app);
+                }
             }
         },
         Command::List => print!("{}", app.list_text()?),
+        Command::Caddy { command } => match command {
+            CaddyCommand::Sync(arguments) => {
+                let result = app.caddy_sync(SyncOptions {
+                    admin_url: arguments.admin,
+                    server: arguments.server,
+                    public_origin: arguments.public_origin,
+                    allow_remote_admin: arguments.allow_remote_admin,
+                })?;
+                println!(
+                    "synchronized {} routes on {} ({}); refreshed {} env files",
+                    result.route_count,
+                    result.server,
+                    result.origin_template,
+                    result.env_files_updated
+                );
+                for warning in result.warnings {
+                    eprintln!("warning: {warning}");
+                }
+            }
+        },
         Command::Env { path } => {
             let env_path = app.regenerate_env(&path)?;
             println!("{}", env_path.display());
@@ -162,4 +226,19 @@ fn service_url(service: &chappai::model::Service) -> String {
         .first()
         .map(|alias| format!("http://{}", alias.hostname))
         .unwrap_or_else(|| format!("http://{}:{}", service.target_host, service.port))
+}
+
+fn sync_or_warn(app: &App) {
+    match app.caddy_sync(SyncOptions::default()) {
+        Ok(sync) => {
+            println!(
+                "caddy\t{}\t{} routes\t{} env files",
+                sync.origin_template, sync.route_count, sync.env_files_updated
+            );
+            for warning in sync.warnings {
+                eprintln!("warning: {warning}");
+            }
+        }
+        Err(error) => eprintln!("warning: Caddy was not synchronized: {error:#}"),
+    }
 }

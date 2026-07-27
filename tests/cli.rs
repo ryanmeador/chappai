@@ -18,7 +18,7 @@ fn provisions_and_lists_a_workspace() {
     cargo_bin_cmd!("chappai")
         .args(["--data-dir", data.to_str().unwrap()])
         .args(["--config-dir", config.to_str().unwrap()])
-        .args(["workspace", "provision", "--path"])
+        .args(["workspace", "provision", "--no-caddy", "--path"])
         .arg(&workspace)
         .assert()
         .success()

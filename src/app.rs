@@ -1,3 +1,4 @@
+use crate::caddy::{CaddyClient, SyncOptions, SyncResult};
 use crate::config::{GlobalConfig, ProjectConfig};
 use crate::env_file;
 use crate::git;
@@ -104,7 +105,7 @@ impl App {
         let workspace_key = format!("path:{}", root.display());
         let global_config = GlobalConfig::load(&self.paths.global_config())?;
 
-        let (project, workspace, services) = self.store.update(|registry| {
+        let (project, workspace, services, origin_template) = self.store.update(|registry| {
             global_config.apply_to(&mut registry.settings);
             let project = upsert_project(registry, &project_key, &project_name);
             let workspace = upsert_workspace(
@@ -117,10 +118,23 @@ impl App {
             )?;
             let services = upsert_workspace_services(registry, &config, &project, &workspace)?;
             validate_aliases(registry)?;
-            Ok((project, workspace, services))
+            let origin = registry
+                .settings
+                .caddy
+                .public_origin
+                .clone()
+                .or_else(|| registry.settings.caddy.resolved_origin.clone());
+            Ok((project, workspace, services, origin))
         })?;
 
-        let env_path = env_file::write(&root, &config, &project, &workspace, &services)?;
+        let env_path = env_file::write(
+            &root,
+            &config,
+            &project,
+            &workspace,
+            &services,
+            origin_template.as_deref(),
+        )?;
         Ok(ProvisionResult {
             project,
             workspace,
@@ -152,7 +166,12 @@ impl App {
             .cloned()
             .collect();
         let config = ProjectConfig::load(&root.join("chappai.yaml"))?;
-        env_file::write(&root, &config, project, workspace, &services)
+        let origin = registry.settings.caddy.public_origin.as_deref().or(registry
+            .settings
+            .caddy
+            .resolved_origin
+            .as_deref());
+        env_file::write(&root, &config, project, workspace, &services, origin)
     }
 
     pub fn release_workspace(&self, path: &Path) -> Result<usize> {
@@ -277,6 +296,58 @@ impl App {
             }
         }
         Ok(output)
+    }
+
+    pub fn caddy_sync(&self, options: SyncOptions) -> Result<SyncResult> {
+        let global_config = GlobalConfig::load(&self.paths.global_config())?;
+        let registry = self.store.update(|registry| {
+            global_config.apply_to(&mut registry.settings);
+            Ok(registry.clone())
+        })?;
+        let mut result = CaddyClient::sync(&registry, &options)?;
+        let registry = self.store.update(|registry| {
+            registry.settings.caddy.resolved_server = Some(result.server.clone());
+            registry.settings.caddy.resolved_origin = Some(result.origin_template.clone());
+            Ok(registry.clone())
+        })?;
+        for workspace in &registry.workspaces {
+            let root = Path::new(&workspace.path);
+            let config_path = root.join("chappai.yaml");
+            if !root.exists() || !config_path.exists() {
+                continue;
+            }
+            let update = (|| {
+                let config = ProjectConfig::load(&config_path)?;
+                let project = registry
+                    .projects
+                    .iter()
+                    .find(|project| project.id == workspace.project_id)
+                    .context("workspace project is missing from registry")?;
+                let services: Vec<_> = registry
+                    .services
+                    .iter()
+                    .filter(|service| service.workspace_id == Some(workspace.id))
+                    .cloned()
+                    .collect();
+                env_file::write(
+                    root,
+                    &config,
+                    project,
+                    workspace,
+                    &services,
+                    Some(&result.origin_template),
+                )?;
+                Result::<()>::Ok(())
+            })();
+            match update {
+                Ok(()) => result.env_files_updated += 1,
+                Err(error) => result.warnings.push(format!(
+                    "could not refresh environment for {}: {error:#}",
+                    workspace.path
+                )),
+            }
+        }
+        Ok(result)
     }
 }
 

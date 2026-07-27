@@ -1,0 +1,21 @@
+{
+  "admin": {
+    "listen": "127.0.0.1:22019"
+  },
+  "apps": {
+    "http": {
+      "servers": {
+        "local": {
+          "listen": ["127.0.0.1:22080"],
+          "routes": [
+            {
+              "@id": "manual.route",
+              "match": [{"path": ["/manual"]}],
+              "handle": [{"handler": "static_response", "body": "manual"}]
+            }
+          ]
+        }
+      }
+    }
+  }
+}
