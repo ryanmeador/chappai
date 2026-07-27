@@ -1,6 +1,7 @@
 use anyhow::Result;
 use chappai::app::{App, ProvisionOptions, SharedServiceOptions};
 use chappai::caddy::SyncOptions;
+use chappai::dashboard::DashboardOptions;
 use chappai::paths::AppPaths;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -41,6 +42,14 @@ enum Command {
         service: String,
         #[arg(long)]
         print: bool,
+    },
+    Dashboard {
+        #[arg(long)]
+        port: Option<u16>,
+        #[arg(long)]
+        no_open: bool,
+        #[arg(long)]
+        no_caddy: bool,
     },
     Caddy {
         #[command(subcommand)]
@@ -262,6 +271,20 @@ fn run() -> Result<()> {
             } else {
                 chappai::platform::open_url(&url)?;
             }
+        }
+        Command::Dashboard {
+            port,
+            no_open,
+            no_caddy,
+        } => {
+            chappai::dashboard::run(
+                app,
+                DashboardOptions {
+                    port,
+                    open: !no_open,
+                    sync_caddy: !no_caddy,
+                },
+            )?;
         }
         Command::Caddy { command } => match command {
             CaddyCommand::Sync(arguments) => {

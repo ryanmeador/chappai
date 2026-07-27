@@ -1,6 +1,7 @@
 pub mod app;
 pub mod caddy;
 pub mod config;
+pub mod dashboard;
 pub mod env_file;
 pub mod git;
 pub mod model;

@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="chappai-token" content="__CHAPPAI_TOKEN__">
+  <title>Chappai Registry</title>
+  <link rel="stylesheet" href="/assets/dashboard.css">
+</head>
+<body>
+  <header>
+    <div>
+      <p class="eyebrow">LOCAL GATEWAY</p>
+      <h1>CHAPPAI</h1>
+    </div>
+    <div id="caddy" class="gateway">Checking Caddy...</div>
+  </header>
+  <main>
+    <section class="toolbar">
+      <p id="summary">Scanning registered worlds...</p>
+      <div>
+        <button id="sync">Sync routes</button>
+        <button id="cleanup" class="danger">Clean stale</button>
+      </div>
+    </section>
+    <div id="notice" role="status"></div>
+    <div id="registry"></div>
+  </main>
+  <template id="service-template">
+    <article class="service">
+      <span class="state"></span>
+      <div class="service-main">
+        <h3></h3>
+        <a class="url" target="_blank" rel="noreferrer"></a>
+        <code class="target"></code>
+      </div>
+      <div class="actions">
+        <button class="copy">Copy</button>
+        <a class="open" target="_blank" rel="noreferrer">Open</a>
+      </div>
+    </article>
+  </template>
+  <script src="/assets/dashboard.js" defer></script>
+</body>
+</html>
