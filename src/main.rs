@@ -27,6 +27,21 @@ enum Command {
         command: ServiceCommand,
     },
     List,
+    Status {
+        #[arg(long)]
+        json: bool,
+    },
+    Cleanup {
+        #[arg(long)]
+        yes: bool,
+        #[arg(long)]
+        no_caddy: bool,
+    },
+    Open {
+        service: String,
+        #[arg(long)]
+        print: bool,
+    },
     Caddy {
         #[command(subcommand)]
         command: CaddyCommand,
@@ -192,6 +207,62 @@ fn run() -> Result<()> {
             }
         },
         Command::List => print!("{}", app.list_text()?),
+        Command::Status { json } => {
+            let report = app.status()?;
+            if json {
+                println!("{}", serde_json::to_string_pretty(&report)?);
+            } else {
+                println!(
+                    "caddy\t{}\t{}",
+                    if report.caddy.reachable { "up" } else { "down" },
+                    if report.caddy.in_sync {
+                        "synced"
+                    } else {
+                        "drift"
+                    }
+                );
+                for workspace in report.workspaces {
+                    println!(
+                        "workspace\t{}.{}\t{}\t{}",
+                        workspace.name,
+                        workspace.project,
+                        if workspace.stale { "stale" } else { "present" },
+                        workspace.path
+                    );
+                }
+                for service in report.services {
+                    println!(
+                        "service\t{}\t{:?}\t{}\t{}",
+                        service.name, service.state, service.target, service.url
+                    );
+                }
+            }
+        }
+        Command::Cleanup { yes, no_caddy } => {
+            let stale = app.stale_workspaces()?;
+            if stale.is_empty() {
+                println!("no stale workspaces");
+            } else if !yes {
+                for workspace in stale {
+                    println!("would remove\t{}\t{}", workspace.name, workspace.path);
+                }
+                println!("rerun with --yes to remove stale registrations");
+            } else {
+                let (workspaces, services) = app.cleanup_stale()?;
+                println!("removed {workspaces} workspaces and {services} services");
+                if !no_caddy {
+                    sync_or_warn(&app);
+                }
+            }
+        }
+        Command::Open { service, print } => {
+            let url = app.service_url(&service)?;
+            if print {
+                println!("{url}");
+            } else {
+                chappai::platform::open_url(&url)?;
+            }
+        }
         Command::Caddy { command } => match command {
             CaddyCommand::Sync(arguments) => {
                 let result = app.caddy_sync(SyncOptions {

@@ -33,4 +33,29 @@ fn provisions_and_lists_a_workspace() {
         .assert()
         .success()
         .stdout(predicate::str::contains("default.demo\tapi\t3000"));
+
+    cargo_bin_cmd!("chappai")
+        .args(["--data-dir", data.to_str().unwrap()])
+        .args(["--config-dir", config.to_str().unwrap()])
+        .args(["open", "api", "--print"])
+        .assert()
+        .success()
+        .stdout("http://api.default.demo.localhost\n");
+
+    cargo_bin_cmd!("chappai")
+        .args(["--data-dir", data.to_str().unwrap()])
+        .args(["--config-dir", config.to_str().unwrap()])
+        .args(["status", "--json"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"reachable\": false"));
+
+    fs::remove_dir_all(&workspace).unwrap();
+    cargo_bin_cmd!("chappai")
+        .args(["--data-dir", data.to_str().unwrap()])
+        .args(["--config-dir", config.to_str().unwrap()])
+        .args(["cleanup", "--yes", "--no-caddy"])
+        .assert()
+        .success()
+        .stdout("removed 1 workspaces and 1 services\n");
 }

@@ -3,6 +3,7 @@ use anyhow::{Context, Result, bail};
 use reqwest::StatusCode;
 use reqwest::blocking::{Client, Response};
 use reqwest::header::{ETAG, IF_MATCH};
+use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
 use std::time::Duration;
@@ -27,6 +28,14 @@ pub struct SyncResult {
 }
 
 pub struct CaddyClient;
+
+#[derive(Clone, Debug, Serialize)]
+pub struct CaddyStatus {
+    pub reachable: bool,
+    pub in_sync: bool,
+    pub server: Option<String>,
+    pub error: Option<String>,
+}
 
 impl CaddyClient {
     pub fn sync(registry: &Registry, options: &SyncOptions) -> Result<SyncResult> {
@@ -129,6 +138,54 @@ impl CaddyClient {
             });
         }
         bail!("Caddy configuration changed repeatedly while synchronizing; try again")
+    }
+
+    pub fn status(registry: &Registry) -> CaddyStatus {
+        match Self::status_inner(registry) {
+            Ok(status) => status,
+            Err(error) => CaddyStatus {
+                reachable: false,
+                in_sync: false,
+                server: registry.settings.caddy.resolved_server.clone(),
+                error: Some(format!("{error:#}")),
+            },
+        }
+    }
+
+    fn status_inner(registry: &Registry) -> Result<CaddyStatus> {
+        let admin_url = std::env::var("CADDY_ADMIN")
+            .unwrap_or_else(|_| registry.settings.caddy.admin_url.clone());
+        validate_admin_url(&admin_url, false)?;
+        let client = Client::builder()
+            .timeout(Duration::from_secs(1))
+            .build()
+            .context("create Caddy Admin API client")?;
+        let response = client
+            .get(format!(
+                "{}/config/apps/http",
+                admin_url.trim_end_matches('/')
+            ))
+            .send()
+            .context("connect to Caddy Admin API")?;
+        let (http_app, _) = response_json(response, "read Caddy HTTP configuration")?;
+        let servers = servers(&http_app)?;
+        let server_name = select_server(servers, registry.settings.caddy.server.as_deref())?;
+        let expected = build_owned_route(&registry.services);
+        let actual = servers
+            .get(&server_name)
+            .and_then(|server| server.get("routes"))
+            .and_then(Value::as_array)
+            .and_then(|routes| {
+                routes
+                    .iter()
+                    .find(|route| route.get("@id") == Some(&json!(ROUTE_ID)))
+            });
+        Ok(CaddyStatus {
+            reachable: true,
+            in_sync: actual == Some(&expected),
+            server: Some(server_name),
+            error: None,
+        })
     }
 }
 

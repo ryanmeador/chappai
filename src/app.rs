@@ -8,6 +8,7 @@ use crate::ports::{
     allocate_shared_service, allocate_workspace_service, next_project_slot, next_workspace_slot,
 };
 use crate::registry::RegistryStore;
+use crate::status::{self, StatusReport};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use std::collections::HashSet;
@@ -175,10 +176,7 @@ impl App {
     }
 
     pub fn release_workspace(&self, path: &Path) -> Result<usize> {
-        let canonical = std::fs::canonicalize(path)
-            .with_context(|| format!("resolve workspace path {}", path.display()))?;
-        let git_context = git::discover(&canonical);
-        let root = git_context.map(|context| context.root).unwrap_or(canonical);
+        let root = workspace_lookup_path(path)?;
         self.store.update(|registry| {
             let workspace = registry
                 .workspaces
@@ -298,6 +296,72 @@ impl App {
         Ok(output)
     }
 
+    pub fn status(&self) -> Result<StatusReport> {
+        Ok(status::inspect(&self.store.read()?))
+    }
+
+    pub fn stale_workspaces(&self) -> Result<Vec<Workspace>> {
+        Ok(self
+            .store
+            .read()?
+            .workspaces
+            .into_iter()
+            .filter(status::workspace_is_stale)
+            .collect())
+    }
+
+    pub fn cleanup_stale(&self) -> Result<(usize, usize)> {
+        self.store.update(|registry| {
+            let stale: HashSet<_> = registry
+                .workspaces
+                .iter()
+                .filter(|workspace| status::workspace_is_stale(workspace))
+                .map(|workspace| workspace.id)
+                .collect();
+            let workspace_count = stale.len();
+            let before = registry.services.len();
+            registry.services.retain(|service| {
+                service
+                    .workspace_id
+                    .is_none_or(|workspace| !stale.contains(&workspace))
+            });
+            registry
+                .workspaces
+                .retain(|workspace| !stale.contains(&workspace.id));
+            Ok((workspace_count, before - registry.services.len()))
+        })
+    }
+
+    pub fn service_url(&self, selector: &str) -> Result<String> {
+        let registry = self.store.read()?;
+        let selector = selector.to_ascii_lowercase();
+        let mut matches = Vec::new();
+        for service in &registry.services {
+            let qualified = service.workspace_id.and_then(|workspace_id| {
+                let workspace = registry
+                    .workspaces
+                    .iter()
+                    .find(|workspace| workspace.id == workspace_id)?;
+                let project = registry
+                    .projects
+                    .iter()
+                    .find(|project| project.id == workspace.project_id)?;
+                Some(format!(
+                    "{}.{}.{}",
+                    service.name, workspace.name, project.name
+                ))
+            });
+            if service.name == selector || qualified.as_deref() == Some(selector.as_str()) {
+                matches.push(service);
+            }
+        }
+        match matches.as_slice() {
+            [service] => Ok(status::service_url(&registry, service)),
+            [] => bail!("service {selector} is not registered"),
+            _ => bail!("service selector {selector} is ambiguous; use service.workspace.project"),
+        }
+    }
+
     pub fn caddy_sync(&self, options: SyncOptions) -> Result<SyncResult> {
         let global_config = GlobalConfig::load(&self.paths.global_config())?;
         let registry = self.store.update(|registry| {
@@ -348,6 +412,21 @@ impl App {
             }
         }
         Ok(result)
+    }
+}
+
+fn workspace_lookup_path(path: &Path) -> Result<PathBuf> {
+    if path.exists() {
+        let canonical = std::fs::canonicalize(path)
+            .with_context(|| format!("resolve workspace path {}", path.display()))?;
+        return Ok(git::discover(&canonical)
+            .map(|context| context.root)
+            .unwrap_or(canonical));
+    }
+    if path.is_absolute() {
+        Ok(path.to_path_buf())
+    } else {
+        Ok(std::env::current_dir()?.join(path))
     }
 }
 
@@ -694,5 +773,41 @@ services:
                 .unwrap();
             assert_eq!(result.services[0].port, expected_port);
         }
+    }
+
+    #[test]
+    fn stale_cleanup_preserves_shared_services() {
+        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let app = app(&temporary);
+        let workspace = temporary.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("chappai.yaml"),
+            "version: 1\nservices:\n  web:\n    expose: true\n",
+        )
+        .unwrap();
+        app.provision(ProvisionOptions {
+            path: workspace.clone(),
+            project_name: Some("demo".into()),
+            workspace_name: Some("default".into()),
+        })
+        .unwrap();
+        app.add_shared_service(SharedServiceOptions {
+            name: "opencode".into(),
+            port: Some(39001),
+            target_host: "127.0.0.1".into(),
+            aliases: Vec::new(),
+            remote_aliases: Vec::new(),
+            expose: true,
+        })
+        .unwrap();
+        fs::remove_dir_all(&workspace).unwrap();
+
+        assert_eq!(app.cleanup_stale().unwrap(), (1, 1));
+        let registry = app.store.read().unwrap();
+        assert_eq!(registry.services.len(), 1);
+        assert_eq!(registry.services[0].name, "opencode");
+        assert!(registry.services[0].workspace_id.is_none());
     }
 }
