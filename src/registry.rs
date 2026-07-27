@@ -86,19 +86,7 @@ impl RegistryStore {
     }
 
     fn validate(&self, registry: &Registry) -> Result<()> {
-        let ports = &registry.settings.ports;
-        if ports.base > ports.primary_end {
-            bail!("primary port range is invalid");
-        }
-        if ports.fallback_base > ports.fallback_end {
-            bail!("fallback port range is invalid");
-        }
-        if ports.project_stride == 0 || ports.worktree_stride == 0 {
-            bail!("port strides must be greater than zero");
-        }
-        if ports.project_stride < ports.worktree_stride {
-            bail!("project stride must be at least the worktree stride");
-        }
+        registry.settings.ports.validate()?;
 
         for (index, service) in registry.services.iter().enumerate() {
             if registry.services[..index]

@@ -31,6 +31,10 @@ impl AppPaths {
         self.data_dir.join("registry.lock")
     }
 
+    pub fn caddy_lock(&self) -> PathBuf {
+        self.data_dir.join("caddy.lock")
+    }
+
     pub fn global_config(&self) -> PathBuf {
         self.config_dir.join("config.yaml")
     }

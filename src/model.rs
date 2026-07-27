@@ -1,3 +1,4 @@
+use anyhow::{Result, bail};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
@@ -57,6 +58,27 @@ impl Default for PortLayout {
             fallback_base: 40000,
             fallback_end: 59999,
         }
+    }
+}
+
+impl PortLayout {
+    pub fn validate(&self) -> Result<()> {
+        if self.base == 0 || self.fallback_base == 0 {
+            bail!("port ranges cannot include port zero");
+        }
+        if self.base > self.primary_end {
+            bail!("primary port range is invalid");
+        }
+        if self.fallback_base > self.fallback_end {
+            bail!("fallback port range is invalid");
+        }
+        if self.project_stride == 0 || self.worktree_stride == 0 {
+            bail!("port strides must be greater than zero");
+        }
+        if self.project_stride < self.worktree_stride {
+            bail!("project stride must be at least the worktree stride");
+        }
+        Ok(())
     }
 }
 

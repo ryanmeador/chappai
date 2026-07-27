@@ -51,6 +51,12 @@ enum Command {
         #[arg(long)]
         no_caddy: bool,
     },
+    #[command(name = "command")]
+    Run {
+        name: String,
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+    },
     Caddy {
         #[command(subcommand)]
         command: CaddyCommand,
@@ -286,6 +292,7 @@ fn run() -> Result<()> {
                 },
             )?;
         }
+        Command::Run { name, path } => app.run_declared_command(&path, &name)?,
         Command::Caddy { command } => match command {
             CaddyCommand::Sync(arguments) => {
                 let result = app.caddy_sync(SyncOptions {

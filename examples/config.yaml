@@ -1,0 +1,11 @@
+ports:
+  base: 3000
+  primary_end: 9999
+  project_stride: 100
+  worktree_stride: 10
+  fallback:
+    base: 40000
+    end: 59999
+
+caddy:
+  admin_url: http://localhost:2019

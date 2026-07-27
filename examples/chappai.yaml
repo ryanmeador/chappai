@@ -1,0 +1,23 @@
+version: 1
+
+project:
+  name: myapp
+
+services:
+  web:
+    expose: true
+    env:
+      API_URL: ${services.api.url}
+
+  api:
+    expose: true
+    health:
+      type: http
+      path: /health
+
+  worker:
+    expose: false
+
+commands:
+  start: overmind start
+  stop: overmind quit

@@ -22,7 +22,7 @@ impl GlobalConfig {
         serde_yaml::from_reader(file).with_context(|| format!("parse {}", path.display()))
     }
 
-    pub fn apply_to(&self, settings: &mut RegistrySettings) {
+    pub fn apply_to(&self, settings: &mut RegistrySettings) -> Result<()> {
         if let Some(ports) = &self.ports {
             ports.apply_to(&mut settings.ports);
         }
@@ -33,6 +33,7 @@ impl GlobalConfig {
             settings.caddy.resolved_server = resolved_server;
             settings.caddy.resolved_origin = resolved_origin;
         }
+        settings.ports.validate()
     }
 }
 
@@ -152,10 +153,19 @@ mod tests {
         )
         .unwrap();
         let mut settings = RegistrySettings::default();
-        config.apply_to(&mut settings);
+        config.apply_to(&mut settings).unwrap();
         assert_eq!(settings.ports.base, 3000);
         assert_eq!(settings.ports.project_stride, 200);
         assert_eq!(settings.ports.fallback_base, 45000);
         assert_eq!(settings.ports.fallback_end, 59999);
+    }
+
+    #[test]
+    fn invalid_port_configuration_returns_an_error() {
+        let config: GlobalConfig = serde_yaml::from_str(
+            "ports:\n  base: 4000\n  primary_end: 3000\n  project_stride: 0\n",
+        )
+        .unwrap();
+        assert!(config.apply_to(&mut RegistrySettings::default()).is_err());
     }
 }

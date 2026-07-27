@@ -11,8 +11,12 @@ use crate::registry::RegistryStore;
 use crate::status::{self, StatusReport};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
+use fs2::FileExt;
+use sha2::{Digest, Sha256};
 use std::collections::HashSet;
+use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::process::Command;
 use uuid::Uuid;
 
 #[derive(Clone, Debug)]
@@ -87,10 +91,10 @@ impl App {
                 .unwrap_or_else(|| "default".to_owned())
                 .as_str(),
         )?;
-        let project_key = git_context
+        let candidate_project_key = git_context
             .as_ref()
             .and_then(|context| context.metadata.remote_url.clone())
-            .map(|remote| format!("git:{remote}"))
+            .map(|remote| format!("git:{}", git::canonical_remote(&remote)))
             .or_else(|| {
                 git_context
                     .as_ref()
@@ -107,7 +111,16 @@ impl App {
         let global_config = GlobalConfig::load(&self.paths.global_config())?;
 
         let (project, workspace, services, origin_template) = self.store.update(|registry| {
-            global_config.apply_to(&mut registry.settings);
+            global_config.apply_to(&mut registry.settings)?;
+            migrate_project_keys(registry);
+            let project_key = resolve_project_key(
+                registry,
+                &workspace_key,
+                git_context
+                    .as_ref()
+                    .map(|context| &context.metadata.common_dir),
+                &candidate_project_key,
+            );
             let project = upsert_project(registry, &project_key, &project_name);
             let workspace = upsert_workspace(
                 registry,
@@ -125,6 +138,14 @@ impl App {
                 .public_origin
                 .clone()
                 .or_else(|| registry.settings.caddy.resolved_origin.clone());
+            env_file::validate(
+                &root,
+                &config,
+                &project,
+                &workspace,
+                &services,
+                origin.as_deref(),
+            )?;
             Ok((project, workspace, services, origin))
         })?;
 
@@ -197,7 +218,7 @@ impl App {
         let name = slug(&options.name)?;
         let global_config = GlobalConfig::load(&self.paths.global_config())?;
         self.store.update(|registry| {
-            global_config.apply_to(&mut registry.settings);
+            global_config.apply_to(&mut registry.settings)?;
             let now = Utc::now();
             if let Some(index) = registry
                 .services
@@ -263,6 +284,16 @@ impl App {
             }
             Ok(())
         })
+    }
+
+    pub fn shared_service(&self, name: &str) -> Result<Option<Service>> {
+        let name = slug(name)?;
+        Ok(self
+            .store
+            .read()?
+            .services
+            .into_iter()
+            .find(|service| service.workspace_id.is_none() && service.name == name))
     }
 
     pub fn list_text(&self) -> Result<String> {
@@ -362,18 +393,54 @@ impl App {
         }
     }
 
+    pub fn run_declared_command(&self, path: &Path, name: &str) -> Result<()> {
+        let canonical = std::fs::canonicalize(path)
+            .with_context(|| format!("resolve workspace path {}", path.display()))?;
+        let root = git::discover(&canonical)
+            .map(|context| context.root)
+            .unwrap_or(canonical);
+        let config = ProjectConfig::load(&root.join("chappai.yaml"))?;
+        let command = config
+            .commands
+            .get(name)
+            .with_context(|| format!("command {name} is not declared"))?;
+        let status = Command::new("/bin/sh")
+            .args(["-c", command])
+            .current_dir(&root)
+            .status()
+            .with_context(|| format!("run command {name}"))?;
+        if !status.success() {
+            bail!("command {name} exited with {status}");
+        }
+        Ok(())
+    }
+
     pub fn caddy_sync(&self, options: SyncOptions) -> Result<SyncResult> {
+        let _caddy_lock = self.lock_caddy()?;
         let global_config = GlobalConfig::load(&self.paths.global_config())?;
-        let registry = self.store.update(|registry| {
-            global_config.apply_to(&mut registry.settings);
-            Ok(registry.clone())
-        })?;
-        let mut result = CaddyClient::sync(&registry, &options)?;
-        let registry = self.store.update(|registry| {
-            registry.settings.caddy.resolved_server = Some(result.server.clone());
-            registry.settings.caddy.resolved_origin = Some(result.origin_template.clone());
-            Ok(registry.clone())
-        })?;
+        let mut synchronized = None;
+        for _ in 0..4 {
+            let registry = self.store.update(|registry| {
+                global_config.apply_to(&mut registry.settings)?;
+                Ok(registry.clone())
+            })?;
+            let fingerprint = routing_fingerprint(&registry)?;
+            let result = CaddyClient::sync(&registry, &options)?;
+            let stable_registry = self.store.update(|registry| {
+                if routing_fingerprint(registry)? != fingerprint {
+                    return Ok(None);
+                }
+                registry.settings.caddy.resolved_server = Some(result.server.clone());
+                registry.settings.caddy.resolved_origin = Some(result.origin_template.clone());
+                Ok(Some(registry.clone()))
+            })?;
+            if let Some(registry) = stable_registry {
+                synchronized = Some((result, registry));
+                break;
+            }
+        }
+        let (mut result, registry) = synchronized
+            .context("registry changed repeatedly while synchronizing Caddy; try again")?;
         for workspace in &registry.workspaces {
             let root = Path::new(&workspace.path);
             let config_path = root.join("chappai.yaml");
@@ -413,6 +480,30 @@ impl App {
         }
         Ok(result)
     }
+
+    fn lock_caddy(&self) -> Result<File> {
+        std::fs::create_dir_all(&self.paths.data_dir)
+            .with_context(|| format!("create data directory {}", self.paths.data_dir.display()))?;
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .read(true)
+            .write(true)
+            .open(self.paths.caddy_lock())
+            .context("open Caddy synchronization lock")?;
+        file.lock_exclusive()
+            .context("lock Caddy synchronization")?;
+        Ok(file)
+    }
+}
+
+fn routing_fingerprint(registry: &Registry) -> Result<Vec<u8>> {
+    let routing_state = (
+        registry.settings.caddy.server.as_ref(),
+        registry.settings.caddy.public_origin.as_ref(),
+        &registry.services,
+    );
+    Ok(Sha256::digest(serde_json::to_vec(&routing_state)?).to_vec())
 }
 
 fn workspace_lookup_path(path: &Path) -> Result<PathBuf> {
@@ -451,6 +542,79 @@ fn upsert_project(registry: &mut Registry, key: &str, name: &str) -> Project {
     };
     registry.projects.push(project.clone());
     project
+}
+
+fn resolve_project_key(
+    registry: &Registry,
+    workspace_key: &str,
+    git_common_dir: Option<&String>,
+    candidate: &str,
+) -> String {
+    if let Some(project) = registry
+        .workspaces
+        .iter()
+        .find(|workspace| workspace.key == workspace_key)
+        .and_then(|workspace| {
+            registry
+                .projects
+                .iter()
+                .find(|project| project.id == workspace.project_id)
+        })
+    {
+        return project.key.clone();
+    }
+    if let Some(common_dir) = git_common_dir
+        && let Some(project) = registry
+            .workspaces
+            .iter()
+            .find(|workspace| {
+                workspace
+                    .git
+                    .as_ref()
+                    .is_some_and(|git| &git.common_dir == common_dir)
+            })
+            .and_then(|workspace| {
+                registry
+                    .projects
+                    .iter()
+                    .find(|project| project.id == workspace.project_id)
+            })
+    {
+        return project.key.clone();
+    }
+    candidate.to_owned()
+}
+
+fn migrate_project_keys(registry: &mut Registry) {
+    let mut index = 0;
+    while index < registry.projects.len() {
+        let Some(remote) = registry.projects[index].key.strip_prefix("git:") else {
+            index += 1;
+            continue;
+        };
+        let canonical = format!("git:{}", git::canonical_remote(remote));
+        if canonical == registry.projects[index].key {
+            index += 1;
+            continue;
+        }
+        if let Some(target) = registry
+            .projects
+            .iter()
+            .find(|project| project.key == canonical)
+            .map(|project| project.id)
+        {
+            let source = registry.projects[index].id;
+            for workspace in &mut registry.workspaces {
+                if workspace.project_id == source {
+                    workspace.project_id = target;
+                }
+            }
+            registry.projects.remove(index);
+        } else {
+            registry.projects[index].key = canonical;
+            index += 1;
+        }
+    }
 }
 
 fn upsert_workspace(
@@ -615,6 +779,9 @@ fn shared_aliases(name: &str, options: &SharedServiceOptions) -> Vec<Alias> {
 }
 
 fn ensure_port_unclaimed(registry: &Registry, port: u16, except: Option<Uuid>) -> Result<()> {
+    if port == 0 {
+        bail!("port must be greater than zero");
+    }
     if let Some(service) = registry
         .services
         .iter()
@@ -809,5 +976,171 @@ services:
         assert_eq!(registry.services.len(), 1);
         assert_eq!(registry.services[0].name, "opencode");
         assert!(registry.services[0].workspace_id.is_none());
+    }
+
+    #[test]
+    fn invalid_environment_template_does_not_commit_registry_state() {
+        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let app = app(&temporary);
+        let workspace = temporary.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("chappai.yaml"),
+            "version: 1\nservices:\n  web:\n    env:\n      BAD: ${services.missing.url}\n",
+        )
+        .unwrap();
+
+        assert!(
+            app.provision(ProvisionOptions {
+                path: workspace,
+                project_name: Some("demo".into()),
+                workspace_name: Some("default".into()),
+            })
+            .is_err()
+        );
+        let registry = app.store.read().unwrap();
+        assert!(registry.projects.is_empty());
+        assert!(registry.workspaces.is_empty());
+        assert!(registry.services.is_empty());
+    }
+
+    #[test]
+    fn explicit_port_zero_is_rejected() {
+        let temporary = tempfile::tempdir().unwrap();
+        let app = app(&temporary);
+        let result = app.add_shared_service(SharedServiceOptions {
+            name: "invalid".into(),
+            port: Some(0),
+            target_host: "127.0.0.1".into(),
+            aliases: Vec::new(),
+            remote_aliases: Vec::new(),
+            expose: false,
+        });
+        assert!(result.is_err());
+    }
+
+    #[test]
+    fn workspace_identity_survives_git_initialization_and_remote_changes() {
+        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let app = app(&temporary);
+        let workspace = temporary.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("chappai.yaml"),
+            "version: 1\nservices:\n  web:\n    expose: true\n",
+        )
+        .unwrap();
+        app.provision(ProvisionOptions {
+            path: workspace.clone(),
+            project_name: None,
+            workspace_name: None,
+        })
+        .unwrap();
+        assert!(
+            Command::new("git")
+                .arg("init")
+                .arg(&workspace)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args(["-C", workspace.to_str().unwrap(), "remote", "add", "origin"])
+                .arg("https://user:secret@example.com/acme/app.git")
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        app.provision(ProvisionOptions {
+            path: workspace,
+            project_name: None,
+            workspace_name: None,
+        })
+        .unwrap();
+        let registry = app.store.read().unwrap();
+        assert_eq!(registry.projects.len(), 1);
+        assert_eq!(registry.workspaces.len(), 1);
+        assert_eq!(
+            registry.workspaces[0]
+                .git
+                .as_ref()
+                .unwrap()
+                .remote_url
+                .as_deref(),
+            Some("https://example.com/acme/app")
+        );
+        assert!(!serde_json::to_string(&registry).unwrap().contains("secret"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn symlinked_environment_parent_does_not_commit_registry_state() {
+        use std::os::unix::fs::symlink;
+
+        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let app = app(&temporary);
+        let workspace = temporary.path().join("workspace");
+        let outside = temporary.path().join("outside");
+        fs::create_dir(&workspace).unwrap();
+        fs::create_dir(&outside).unwrap();
+        symlink(&outside, workspace.join("linked")).unwrap();
+        fs::write(
+            workspace.join("chappai.yaml"),
+            "version: 1\nenv_file: linked/dev.env\nservices:\n  web: {}\n",
+        )
+        .unwrap();
+
+        assert!(
+            app.provision(ProvisionOptions {
+                path: workspace,
+                project_name: Some("demo".into()),
+                workspace_name: Some("default".into()),
+            })
+            .is_err()
+        );
+        assert!(app.store.read().unwrap().services.is_empty());
+    }
+
+    #[test]
+    fn reprovision_migrates_credential_bearing_project_keys() {
+        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let temporary = tempfile::tempdir().unwrap();
+        let app = app(&temporary);
+        let workspace = temporary.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("chappai.yaml"),
+            "version: 1\nservices:\n  web: {}\n",
+        )
+        .unwrap();
+        app.provision(ProvisionOptions {
+            path: workspace.clone(),
+            project_name: Some("demo".into()),
+            workspace_name: None,
+        })
+        .unwrap();
+        app.store
+            .update(|registry| {
+                registry.projects[0].key =
+                    "git:https://user:secret@example.com/acme/app.git".into();
+                Ok(())
+            })
+            .unwrap();
+
+        app.provision(ProvisionOptions {
+            path: workspace,
+            project_name: Some("demo".into()),
+            workspace_name: None,
+        })
+        .unwrap();
+        let registry = app.store.read().unwrap();
+        assert_eq!(registry.projects.len(), 1);
+        assert_eq!(registry.projects[0].key, "git:example.com/acme/app");
+        assert!(!serde_json::to_string(&registry).unwrap().contains("secret"));
     }
 }

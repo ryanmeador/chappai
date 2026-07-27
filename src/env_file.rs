@@ -13,17 +13,19 @@ pub fn write(
     services: &[Service],
     origin_template: Option<&str>,
 ) -> Result<PathBuf> {
-    let destination = root.join(
-        config
-            .env_file
-            .as_deref()
-            .unwrap_or_else(|| Path::new(".env.chappai")),
-    );
+    let relative = config
+        .env_file
+        .as_deref()
+        .unwrap_or_else(|| Path::new(".env.chappai"));
+    validate_relative_path(relative)?;
+    let destination = root.join(relative);
     let parent = destination
         .parent()
         .context("environment file has no parent")?;
+    ensure_within_root(root, parent)?;
     std::fs::create_dir_all(parent)
         .with_context(|| format!("create environment directory {}", parent.display()))?;
+    ensure_within_root(root, parent)?;
 
     let values = render(config, project, workspace, services, origin_template)?;
     let mut temporary = tempfile::NamedTempFile::new_in(parent)
@@ -41,6 +43,59 @@ pub fn write(
         .map_err(|error| error.error)
         .with_context(|| format!("replace {}", destination.display()))?;
     Ok(destination)
+}
+
+pub fn validate(
+    root: &Path,
+    config: &ProjectConfig,
+    project: &Project,
+    workspace: &Workspace,
+    services: &[Service],
+    origin_template: Option<&str>,
+) -> Result<()> {
+    let relative = config
+        .env_file
+        .as_deref()
+        .unwrap_or_else(|| Path::new(".env.chappai"));
+    validate_relative_path(relative)?;
+    let destination = root.join(relative);
+    let parent = destination
+        .parent()
+        .context("environment file has no parent")?;
+    ensure_within_root(root, parent)?;
+    render(config, project, workspace, services, origin_template)?;
+    Ok(())
+}
+
+fn validate_relative_path(path: &Path) -> Result<()> {
+    if path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir | std::path::Component::RootDir
+            )
+        })
+    {
+        bail!("environment file must stay within the workspace");
+    }
+    Ok(())
+}
+
+fn ensure_within_root(root: &Path, path: &Path) -> Result<()> {
+    let canonical_root = std::fs::canonicalize(root)
+        .with_context(|| format!("resolve workspace root {}", root.display()))?;
+    let mut existing = path;
+    while !existing.exists() {
+        existing = existing
+            .parent()
+            .context("environment path has no existing ancestor")?;
+    }
+    let canonical_path = std::fs::canonicalize(existing)
+        .with_context(|| format!("resolve environment directory {}", existing.display()))?;
+    if !canonical_path.starts_with(&canonical_root) {
+        bail!("environment file must stay within the workspace");
+    }
+    Ok(())
 }
 
 fn render(
@@ -156,5 +211,26 @@ mod tests {
     fn dotenv_values_are_safely_quoted() {
         assert_eq!(quote_dotenv("hello world"), "\"hello world\"");
         assert_eq!(quote_dotenv("http://api.localhost"), "http://api.localhost");
+    }
+
+    #[test]
+    fn environment_file_cannot_escape_the_workspace() {
+        assert!(validate_relative_path(Path::new("../secrets")).is_err());
+        assert!(validate_relative_path(Path::new("/tmp/secrets")).is_err());
+        assert!(validate_relative_path(Path::new("config/dev.env")).is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn environment_file_cannot_escape_through_a_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let workspace = temporary.path().join("workspace");
+        let outside = temporary.path().join("outside");
+        std::fs::create_dir(&workspace).unwrap();
+        std::fs::create_dir(&outside).unwrap();
+        symlink(&outside, workspace.join("linked")).unwrap();
+        assert!(ensure_within_root(&workspace, &workspace.join("linked")).is_err());
     }
 }

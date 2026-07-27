@@ -9,7 +9,8 @@ pub static PORT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 pub fn next_project_slot(registry: &Registry) -> Option<u16> {
     let layout = &registry.settings.ports;
-    let capacity = (layout.primary_end - layout.base) / layout.project_stride + 1;
+    let capacity = ((layout.primary_end as u32 - layout.base as u32) / layout.project_stride as u32
+        + 1) as u16;
     let occupied: HashSet<_> = registry
         .projects
         .iter()
