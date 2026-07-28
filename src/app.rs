@@ -11,7 +11,6 @@ use crate::registry::RegistryStore;
 use crate::status::{self, StatusReport};
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
-use fs2::FileExt;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -94,7 +93,8 @@ impl App {
         let candidate_project_key = git_context
             .as_ref()
             .and_then(|context| context.metadata.remote_url.clone())
-            .map(|remote| format!("git:{}", git::canonical_remote(&remote)))
+            .and_then(|remote| git::canonical_remote(&remote))
+            .map(|remote| format!("git:{remote}"))
             .or_else(|| {
                 git_context
                     .as_ref()
@@ -491,8 +491,7 @@ impl App {
             .write(true)
             .open(self.paths.caddy_lock())
             .context("open Caddy synchronization lock")?;
-        file.lock_exclusive()
-            .context("lock Caddy synchronization")?;
+        file.lock().context("lock Caddy synchronization")?;
         Ok(file)
     }
 }
@@ -592,7 +591,9 @@ fn migrate_project_keys(registry: &mut Registry) {
             index += 1;
             continue;
         };
-        let canonical = format!("git:{}", git::canonical_remote(remote));
+        let canonical = git::canonical_remote(remote)
+            .map(|remote| format!("git:{remote}"))
+            .unwrap_or_else(|| format!("git:{}", git::sanitize_remote(remote)));
         if canonical == registry.projects[index].key {
             index += 1;
             continue;

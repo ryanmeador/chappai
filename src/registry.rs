@@ -1,7 +1,6 @@
 use crate::model::{REGISTRY_SCHEMA_VERSION, Registry};
 use crate::paths::AppPaths;
 use anyhow::{Context, Result, bail};
-use fs2::FileExt;
 use std::fs::{self, File, OpenOptions};
 use std::io::{BufReader, BufWriter, Write};
 
@@ -21,7 +20,7 @@ impl RegistryStore {
         let lock = self.open_lock()?;
         lock.lock_shared().context("lock registry for reading")?;
         let registry = self.read_unlocked();
-        FileExt::unlock(&lock).context("unlock registry")?;
+        lock.unlock().context("unlock registry")?;
         registry
     }
 
@@ -29,12 +28,12 @@ impl RegistryStore {
         fs::create_dir_all(&self.paths.data_dir)
             .with_context(|| format!("create data directory {}", self.paths.data_dir.display()))?;
         let lock = self.open_lock()?;
-        lock.lock_exclusive().context("lock registry for writing")?;
+        lock.lock().context("lock registry for writing")?;
         let mut registry = self.read_unlocked()?;
         let result = operation(&mut registry)?;
         self.validate(&registry)?;
         self.write_unlocked(&registry)?;
-        FileExt::unlock(&lock).context("unlock registry")?;
+        lock.unlock().context("unlock registry")?;
         Ok(result)
     }
 

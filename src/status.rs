@@ -1,5 +1,6 @@
 use crate::caddy::{CaddyClient, CaddyStatus};
 use crate::git;
+use crate::http::HttpClient;
 use crate::model::{HealthCheck, Registry, Service, Workspace};
 use serde::Serialize;
 use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
@@ -115,16 +116,9 @@ fn health(service: &Service) -> ServiceState {
                 format!("/{path}")
             };
             let url = format!("http://{}:{}{path}", service.target_host, service.port);
-            let result = reqwest::blocking::Client::builder()
-                .timeout(Duration::from_millis(700))
-                .build()
-                .and_then(|client| client.get(url).send());
+            let result = HttpClient::new(Duration::from_millis(700)).get_status(&url);
             match result {
-                Ok(response)
-                    if response.status().is_success() || response.status().is_redirection() =>
-                {
-                    ServiceState::Up
-                }
+                Ok(status) if (200..400).contains(&status) => ServiceState::Up,
                 _ => ServiceState::Down,
             }
         }

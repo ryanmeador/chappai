@@ -1,8 +1,7 @@
+use crate::http::{HttpClient, HttpResponse};
 use crate::model::{Alias, Registry, Service};
+use crate::url_parse::ParsedUrl;
 use anyhow::{Context, Result, bail};
-use reqwest::StatusCode;
-use reqwest::blocking::{Client, Response};
-use reqwest::header::{ETAG, IF_MATCH};
 use serde::Serialize;
 use serde_json::{Map, Value, json};
 use std::collections::BTreeMap;
@@ -45,17 +44,11 @@ impl CaddyClient {
             .or_else(|| std::env::var("CADDY_ADMIN").ok())
             .unwrap_or_else(|| registry.settings.caddy.admin_url.clone());
         validate_admin_url(&admin_url, options.allow_remote_admin)?;
-        let client = Client::builder()
-            .timeout(Duration::from_secs(3))
-            .build()
-            .context("create Caddy Admin API client")?;
+        let client = HttpClient::new(Duration::from_secs(3));
         let base = admin_url.trim_end_matches('/');
 
         for _ in 0..4 {
-            let response = client
-                .get(format!("{base}/config/apps/http"))
-                .send()
-                .context("connect to Caddy Admin API")?;
+            let response = client.get(&format!("{base}/config/apps/http"))?;
             let (http_app, etag) = response_json(response, "read Caddy HTTP configuration")?;
             let servers = servers(&http_app)?;
             let configured_server = options.server.as_deref().or(registry
@@ -95,16 +88,22 @@ impl CaddyClient {
                         .any(|route| route.get("@id") == Some(&json!(ROUTE_ID)))
                 });
 
-            let request = if existing {
-                client.patch(format!("{base}/id/{ROUTE_ID}"))
+            let (method, url) = if existing {
+                ("PATCH", format!("{base}/id/{ROUTE_ID}"))
             } else if server_config
                 .get("routes")
                 .and_then(Value::as_array)
                 .is_some()
             {
-                client.put(format!("{base}/config/apps/http/servers/{server}/routes/0"))
+                (
+                    "PUT",
+                    format!("{base}/config/apps/http/servers/{server}/routes/0"),
+                )
             } else {
-                client.post(format!("{base}/config/apps/http/servers/{server}/routes"))
+                (
+                    "POST",
+                    format!("{base}/config/apps/http/servers/{server}/routes"),
+                )
             };
             let payload = if !existing
                 && server_config
@@ -116,18 +115,17 @@ impl CaddyClient {
             } else {
                 route
             };
-            let mut request = request.json(&payload);
-            if let Some(etag) = &etag {
-                request = request.header(IF_MATCH, etag);
-            }
-            let response = request.send().context("update Chappai Caddy routes")?;
-            if response.status() == StatusCode::PRECONDITION_FAILED {
+            let payload = serde_json::to_string(&payload)?;
+            let response = client.send_json(method, &url, &payload, etag.as_deref())?;
+            if response.status == 412 {
                 continue;
             }
-            if !response.status().is_success() {
-                let status = response.status();
-                let body = response.text().unwrap_or_default();
-                bail!("Caddy rejected route update with {status}: {body}");
+            if !(200..300).contains(&response.status) {
+                bail!(
+                    "Caddy rejected route update with {}: {}",
+                    response.status,
+                    response.body
+                );
             }
             return Ok(SyncResult {
                 server,
@@ -156,17 +154,11 @@ impl CaddyClient {
         let admin_url = std::env::var("CADDY_ADMIN")
             .unwrap_or_else(|_| registry.settings.caddy.admin_url.clone());
         validate_admin_url(&admin_url, false)?;
-        let client = Client::builder()
-            .timeout(Duration::from_secs(1))
-            .build()
-            .context("create Caddy Admin API client")?;
-        let response = client
-            .get(format!(
-                "{}/config/apps/http",
-                admin_url.trim_end_matches('/')
-            ))
-            .send()
-            .context("connect to Caddy Admin API")?;
+        let client = HttpClient::new(Duration::from_secs(1));
+        let response = client.get(&format!(
+            "{}/config/apps/http",
+            admin_url.trim_end_matches('/')
+        ))?;
         let (http_app, _) = response_json(response, "read Caddy HTTP configuration")?;
         let servers = servers(&http_app)?;
         let server_name = select_server(servers, registry.settings.caddy.server.as_deref())?;
@@ -189,19 +181,16 @@ impl CaddyClient {
     }
 }
 
-fn response_json(response: Response, action: &str) -> Result<(Value, Option<String>)> {
-    if !response.status().is_success() {
-        let status = response.status();
-        let body = response.text().unwrap_or_default();
-        bail!("{action} failed with {status}: {body}");
+fn response_json(response: HttpResponse, action: &str) -> Result<(Value, Option<String>)> {
+    if !(200..300).contains(&response.status) {
+        bail!(
+            "{action} failed with {}: {}",
+            response.status,
+            response.body
+        );
     }
-    let etag = response
-        .headers()
-        .get(ETAG)
-        .and_then(|value| value.to_str().ok())
-        .map(str::to_owned);
-    let value = response.json().with_context(|| action.to_owned())?;
-    Ok((value, etag))
+    let value = serde_json::from_str(&response.body).with_context(|| action.to_owned())?;
+    Ok((value, response.etag))
 }
 
 fn servers(http_app: &Value) -> Result<&Map<String, Value>> {
@@ -312,23 +301,29 @@ fn validate_origin_template(origin: String) -> Result<String> {
     if !origin.contains("{host}") {
         bail!("Caddy public origin must contain {{host}}");
     }
-    let parsed = reqwest::Url::parse(&origin.replace("{host}", "localhost"))
+    let parsed = ParsedUrl::parse(&origin.replace("{host}", "localhost"))
         .context("parse Caddy public origin")?;
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !matches!(parsed.scheme.as_str(), "http" | "https") {
         bail!("Caddy public origin must use http or https");
+    }
+    if parsed.had_userinfo || parsed.had_query_or_fragment || !parsed.path.is_empty() {
+        bail!("Caddy public origin cannot contain credentials, a path, query, or fragment");
     }
     Ok(origin.trim_end_matches('/').to_owned())
 }
 
 fn validate_admin_url(admin_url: &str, allow_remote: bool) -> Result<()> {
-    let url = reqwest::Url::parse(admin_url).context("parse Caddy Admin API URL")?;
-    if url.scheme() != "http" {
+    let url = ParsedUrl::parse(admin_url).context("parse Caddy Admin API URL")?;
+    if url.scheme != "http" {
         bail!("Caddy Admin API URL must use http");
     }
-    let host = url.host_str().context("Caddy Admin API URL has no host")?;
-    let local = host == "localhost"
-        || host == "::1"
-        || host
+    if url.had_userinfo || url.had_query_or_fragment || !url.path.is_empty() {
+        bail!("Caddy Admin API URL cannot contain credentials, a path, query, or fragment");
+    }
+    let local = url.host == "localhost"
+        || url.host == "::1"
+        || url
+            .host
             .parse::<std::net::IpAddr>()
             .is_ok_and(|address| address.is_loopback());
     if !local && !allow_remote {

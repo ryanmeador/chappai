@@ -1,6 +1,7 @@
 use crate::app::{App, SharedServiceOptions};
 use crate::caddy::SyncOptions;
 use crate::platform;
+use crate::url_parse::ParsedUrl;
 use anyhow::{Context, Result, bail};
 use serde::Serialize;
 use std::net::TcpListener;
@@ -216,10 +217,9 @@ fn trusted_origin(request: &Request) -> bool {
         .iter()
         .find(|header| header.field.equiv("Origin"))
         .is_none_or(|header| {
-            reqwest::Url::parse(header.value.as_str())
+            ParsedUrl::parse(header.value.as_str())
                 .ok()
-                .and_then(|url| url.host_str().map(str::to_owned))
-                .is_some_and(|host| trusted_hostname(&host))
+                .is_some_and(|url| trusted_hostname(&url.host))
         })
 }
 
@@ -297,9 +297,11 @@ mod tests {
             handle_request(&app, request, "runtime-token").unwrap();
         });
 
-        let response = reqwest::blocking::get(format!("http://{address}/"))
+        let response = ureq::get(format!("http://{address}/"))
+            .call()
             .unwrap()
-            .text()
+            .body_mut()
+            .read_to_string()
             .unwrap();
         assert!(response.contains("content=\"runtime-token\""));
         assert!(!response.contains("__CHAPPAI_TOKEN__"));
@@ -320,11 +322,8 @@ mod tests {
             handle_request(&app, request, "runtime-token").unwrap();
         });
 
-        let response = reqwest::blocking::Client::new()
-            .post(format!("http://{address}/api/cleanup"))
-            .send()
-            .unwrap();
-        assert_eq!(response.status(), reqwest::StatusCode::FORBIDDEN);
+        let response = ureq::post(format!("http://{address}/api/cleanup")).send_empty();
+        assert!(matches!(response, Err(ureq::Error::StatusCode(403))));
         handle.join().unwrap();
     }
 
@@ -342,12 +341,10 @@ mod tests {
             handle_request(&app, request, "runtime-token").unwrap();
         });
 
-        let response = reqwest::blocking::Client::new()
-            .get(format!("http://{address}/"))
+        let response = ureq::get(format!("http://{address}/"))
             .header("Host", "attacker.example")
-            .send()
-            .unwrap();
-        assert_eq!(response.status().as_u16(), 421);
+            .call();
+        assert!(matches!(response, Err(ureq::Error::StatusCode(421))));
         handle.join().unwrap();
     }
 }

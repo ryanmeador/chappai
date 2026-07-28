@@ -202,4 +202,6 @@ cargo test
 cargo clippy --all-targets -- -D warnings
 ```
 
+See [`DEPENDENCIES.md`](DEPENDENCIES.md) for the 14-day dependency quarantine policy, direct-dependency rationale, and audit procedure.
+
 The Caddy fixture in `tests/fixtures/caddy.json` uses isolated ports `22019` and `22080` for manual integration testing.
