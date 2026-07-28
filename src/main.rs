@@ -3,6 +3,7 @@ use chappai::app::{App, ProvisionOptions, SharedServiceOptions};
 use chappai::caddy::SyncOptions;
 use chappai::dashboard::DashboardOptions;
 use chappai::paths::AppPaths;
+use chappai::url_parse::ParsedUrl;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
 
@@ -19,6 +20,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    Up(ProvisionArgs),
     Workspace {
         #[command(subcommand)]
         command: WorkspaceCommand,
@@ -51,12 +53,6 @@ enum Command {
         #[arg(long)]
         no_caddy: bool,
     },
-    #[command(name = "command")]
-    Run {
-        name: String,
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
-    },
     Caddy {
         #[command(subcommand)]
         command: CaddyCommand,
@@ -78,7 +74,7 @@ enum WorkspaceCommand {
     },
 }
 
-#[derive(Debug, Args)]
+#[derive(Clone, Debug, Args)]
 struct ProvisionArgs {
     #[arg(long, default_value = ".")]
     path: PathBuf,
@@ -150,38 +146,18 @@ fn run() -> Result<()> {
     let app = App::new(paths);
 
     match cli.command {
+        Command::Up(arguments) => {
+            let start = app.prepare_start_command(&arguments.path)?;
+            provision_and_print(&app, arguments)?;
+            start.exec()?;
+        }
         Command::Workspace { command } => match command {
-            WorkspaceCommand::Provision(arguments) => {
-                let no_caddy = arguments.no_caddy;
-                let result = app.provision(ProvisionOptions {
-                    path: arguments.path,
-                    project_name: arguments.project,
-                    workspace_name: arguments.name,
-                })?;
-                println!(
-                    "provisioned {}.{} ({} services)",
-                    result.workspace.name,
-                    result.project.name,
-                    result.services.len()
-                );
-                for service in result.services {
-                    println!(
-                        "{}\t{}\t{}",
-                        service.name,
-                        service.port,
-                        service_url(&service)
-                    );
-                }
-                println!("env\t{}", result.env_path.display());
-                if !no_caddy {
-                    sync_or_warn(&app);
-                }
-            }
+            WorkspaceCommand::Provision(arguments) => provision_and_print(&app, arguments)?,
             WorkspaceCommand::Release { path, no_caddy } => {
                 let count = app.release_workspace(&path)?;
                 println!("released workspace and {count} services");
                 if !no_caddy {
-                    sync_or_warn(&app);
+                    let _ = sync_or_warn(&app);
                 }
             }
         },
@@ -203,21 +179,20 @@ fn run() -> Result<()> {
                     remote_aliases: remote_alias,
                     expose: !no_expose,
                 })?;
+                let origin = if no_caddy { None } else { sync_or_warn(&app) }
+                    .or_else(|| app.caddy_origin().ok().flatten());
                 println!(
                     "{}\t{}\t{}",
                     service.name,
                     service.port,
-                    service_url(&service)
+                    service_endpoint(&service, origin.as_deref())
                 );
-                if !no_caddy {
-                    sync_or_warn(&app);
-                }
             }
             ServiceCommand::Remove { name, no_caddy } => {
                 app.remove_shared_service(&name)?;
                 println!("removed {name}");
                 if !no_caddy {
-                    sync_or_warn(&app);
+                    let _ = sync_or_warn(&app);
                 }
             }
         },
@@ -248,7 +223,10 @@ fn run() -> Result<()> {
                 for service in report.services {
                     println!(
                         "service\t{}\t{:?}\t{}\t{}",
-                        service.name, service.state, service.target, service.url
+                        service.name,
+                        service.state,
+                        service.target,
+                        service.url.as_deref().unwrap_or("-")
                     );
                 }
             }
@@ -266,7 +244,7 @@ fn run() -> Result<()> {
                 let (workspaces, services) = app.cleanup_stale()?;
                 println!("removed {workspaces} workspaces and {services} services");
                 if !no_caddy {
-                    sync_or_warn(&app);
+                    let _ = sync_or_warn(&app);
                 }
             }
         }
@@ -292,7 +270,6 @@ fn run() -> Result<()> {
                 },
             )?;
         }
-        Command::Run { name, path } => app.run_declared_command(&path, &name)?,
         Command::Caddy { command } => match command {
             CaddyCommand::Sync(arguments) => {
                 let result = app.caddy_sync(SyncOptions {
@@ -321,15 +298,49 @@ fn run() -> Result<()> {
     Ok(())
 }
 
-fn service_url(service: &chappai::model::Service) -> String {
+fn provision_and_print(app: &App, arguments: ProvisionArgs) -> Result<()> {
+    let no_caddy = arguments.no_caddy;
+    let result = app.provision(ProvisionOptions {
+        path: arguments.path,
+        project_name: arguments.project,
+        workspace_name: arguments.name,
+    })?;
+    let origin = if no_caddy { None } else { sync_or_warn(app) }
+        .or_else(|| app.caddy_origin().ok().flatten());
+    println!(
+        "provisioned {}.{} ({} services)",
+        result.workspace.name,
+        result.project.name,
+        result.services.len()
+    );
+    for service in result.services {
+        println!(
+            "{}\t{}\t{}",
+            service.name,
+            service.port,
+            service_endpoint(&service, origin.as_deref())
+        );
+    }
+    println!("env\t{}", result.env_path.display());
+    Ok(())
+}
+
+fn service_endpoint(service: &chappai::model::Service, origin_template: Option<&str>) -> String {
     service
         .aliases
         .first()
-        .map(|alias| format!("http://{}", alias.hostname))
-        .unwrap_or_else(|| format!("http://{}:{}", service.target_host, service.port))
+        .map(|alias| {
+            origin_template
+                .and_then(|origin| {
+                    ParsedUrl::parse(&origin.replace("{host}", &alias.hostname)).ok()
+                })
+                .map(|origin| origin.canonical_authority())
+                .unwrap_or_else(|| alias.hostname.clone())
+        })
+        .unwrap_or_else(|| format!("{}:{}", service.target_host, service.port))
 }
 
-fn sync_or_warn(app: &App) {
+fn sync_or_warn(app: &App) -> Option<String> {
     match app.caddy_sync(SyncOptions::default()) {
         Ok(sync) => {
             println!(
@@ -339,7 +350,11 @@ fn sync_or_warn(app: &App) {
             for warning in sync.warnings {
                 eprintln!("warning: {warning}");
             }
+            Some(sync.origin_template)
         }
-        Err(error) => eprintln!("warning: Caddy was not synchronized: {error:#}"),
+        Err(error) => {
+            eprintln!("warning: Caddy was not synchronized: {error:#}");
+            None
+        }
     }
 }

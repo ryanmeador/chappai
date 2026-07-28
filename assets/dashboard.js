@@ -48,12 +48,17 @@ function serviceCard(service) {
   card.querySelector('.state').classList.add(service.state);
   card.querySelector('h3').textContent = service.name;
   const url = card.querySelector('.url');
-  url.textContent = service.url;
-  url.href = service.url;
+  url.textContent = service.url || 'No route';
+  if (service.url) url.href = service.url;
   card.querySelector('.target').textContent = service.target;
-  card.querySelector('.open').href = service.url;
+  const open = card.querySelector('.open');
+  if (service.url) {
+    open.href = service.url;
+  } else {
+    open.remove();
+  }
   card.querySelector('.copy').addEventListener('click', async event => {
-    await navigator.clipboard.writeText(service.url);
+    await navigator.clipboard.writeText(service.url || service.target);
     event.currentTarget.textContent = 'Copied';
     setTimeout(() => { event.currentTarget.textContent = 'Copy'; }, 900);
   });

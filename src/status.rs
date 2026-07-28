@@ -30,7 +30,7 @@ pub struct ServiceStatus {
     pub workspace_id: Option<Uuid>,
     pub name: String,
     pub target: String,
-    pub url: String,
+    pub url: Option<String>,
     pub state: ServiceState,
 }
 
@@ -92,8 +92,8 @@ pub fn workspace_is_stale(workspace: &Workspace) -> bool {
     git::discover(path).is_none_or(|actual| actual.metadata.common_dir != expected.common_dir)
 }
 
-pub fn service_url(registry: &Registry, service: &Service) -> String {
-    if let Some(alias) = service.aliases.first() {
+pub fn service_url(registry: &Registry, service: &Service) -> Option<String> {
+    service.aliases.first().map(|alias| {
         registry
             .settings
             .caddy
@@ -102,9 +102,7 @@ pub fn service_url(registry: &Registry, service: &Service) -> String {
             .or(registry.settings.caddy.resolved_origin.as_deref())
             .unwrap_or("http://{host}")
             .replace("{host}", &alias.hostname)
-    } else {
-        format!("http://{}:{}", service.target_host, service.port)
-    }
+    })
 }
 
 fn health(service: &Service) -> ServiceState {
@@ -178,8 +176,8 @@ mod tests {
             local_only: true,
         });
         assert_eq!(
-            service_url(&registry, &service),
-            "https://api.localhost:8443"
+            service_url(&registry, &service).as_deref(),
+            Some("https://api.localhost:8443")
         );
     }
 

@@ -7,6 +7,13 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr, TcpListener};
 #[cfg(test)]
 pub static PORT_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
+#[cfg(test)]
+pub fn port_test_guard() -> std::sync::MutexGuard<'static, ()> {
+    PORT_TEST_LOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 pub fn next_project_slot(registry: &Registry) -> Option<u16> {
     let layout = &registry.settings.ports;
     let capacity = ((layout.primary_end as u32 - layout.base as u32) / layout.project_stride as u32
@@ -97,7 +104,7 @@ mod tests {
 
     #[test]
     fn allocates_project_and_worktree_blocks() {
-        let _guard = PORT_TEST_LOCK.lock().unwrap();
+        let _guard = port_test_guard();
         let mut registry = Registry::default();
         let now = Utc::now();
         let project_id = Uuid::new_v4();
@@ -131,7 +138,7 @@ mod tests {
 
     #[test]
     fn falls_back_when_primary_block_is_full() {
-        let _guard = PORT_TEST_LOCK.lock().unwrap();
+        let _guard = port_test_guard();
         let mut registry = Registry::default();
         let workspace_id = Uuid::new_v4();
         let now = Utc::now();

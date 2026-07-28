@@ -1,4 +1,4 @@
-version: 1
+version: 2
 
 project:
   name: myapp
@@ -6,8 +6,6 @@ project:
 services:
   web:
     expose: true
-    env:
-      API_URL: ${services.api.url}
 
   api:
     expose: true
@@ -18,6 +16,11 @@ services:
   worker:
     expose: false
 
+environment:
+  values:
+    WEB_PORT: ${services.web.port}
+    API_PORT: ${services.api.port}
+    API_URL: http://${services.api.host}
+
 commands:
-  start: overmind start
-  stop: overmind quit
+  start: ./bin/dev

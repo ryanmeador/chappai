@@ -49,6 +49,39 @@ pub struct SharedServiceOptions {
     pub expose: bool,
 }
 
+#[derive(Clone, Debug)]
+pub struct StartCommand {
+    root: PathBuf,
+    command: String,
+}
+
+impl StartCommand {
+    pub fn exec(self) -> Result<()> {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+
+            let error = Command::new("/bin/sh")
+                .args(["-c", &self.command])
+                .current_dir(&self.root)
+                .exec();
+            Err(error).context("execute commands.start")
+        }
+        #[cfg(not(unix))]
+        let status = Command::new("/bin/sh")
+            .args(["-c", &self.command])
+            .current_dir(&self.root)
+            .status()
+            .context("run commands.start")?;
+        #[cfg(not(unix))]
+        if !status.success() {
+            bail!("commands.start exited with {status}");
+        }
+        #[cfg(not(unix))]
+        Ok(())
+    }
+}
+
 impl App {
     pub fn new(paths: AppPaths) -> Self {
         let store = RegistryStore::new(paths.clone());
@@ -387,32 +420,26 @@ impl App {
             }
         }
         match matches.as_slice() {
-            [service] => Ok(status::service_url(&registry, service)),
+            [service] => {
+                status::service_url(&registry, service).context("service has no route to open")
+            }
             [] => bail!("service {selector} is not registered"),
             _ => bail!("service selector {selector} is ambiguous; use service.workspace.project"),
         }
     }
 
-    pub fn run_declared_command(&self, path: &Path, name: &str) -> Result<()> {
-        let canonical = std::fs::canonicalize(path)
-            .with_context(|| format!("resolve workspace path {}", path.display()))?;
-        let root = git::discover(&canonical)
-            .map(|context| context.root)
-            .unwrap_or(canonical);
-        let config = ProjectConfig::load(&root.join("chappai.yaml"))?;
-        let command = config
-            .commands
-            .get(name)
-            .with_context(|| format!("command {name} is not declared"))?;
-        let status = Command::new("/bin/sh")
-            .args(["-c", command])
-            .current_dir(&root)
-            .status()
-            .with_context(|| format!("run command {name}"))?;
-        if !status.success() {
-            bail!("command {name} exited with {status}");
-        }
-        Ok(())
+    pub fn prepare_start_command(&self, path: &Path) -> Result<StartCommand> {
+        let (root, command) = start_command(path)?;
+        Ok(StartCommand { root, command })
+    }
+
+    pub fn caddy_origin(&self) -> Result<Option<String>> {
+        let registry = self.store.read()?;
+        Ok(registry
+            .settings
+            .caddy
+            .public_origin
+            .or(registry.settings.caddy.resolved_origin))
     }
 
     pub fn caddy_sync(&self, options: SyncOptions) -> Result<SyncResult> {
@@ -494,6 +521,21 @@ impl App {
         file.lock().context("lock Caddy synchronization")?;
         Ok(file)
     }
+}
+
+fn start_command(path: &Path) -> Result<(PathBuf, String)> {
+    let canonical = std::fs::canonicalize(path)
+        .with_context(|| format!("resolve workspace path {}", path.display()))?;
+    let root = git::discover(&canonical)
+        .map(|context| context.root)
+        .unwrap_or(canonical);
+    let config = ProjectConfig::load(&root.join("chappai.yaml"))?;
+    let command = config
+        .commands
+        .start
+        .filter(|command| !command.trim().is_empty())
+        .context("commands.start is required by chappai up")?;
+    Ok((root, command))
 }
 
 fn routing_fingerprint(registry: &Registry) -> Result<Vec<u8>> {
@@ -852,13 +894,13 @@ mod tests {
 
     #[test]
     fn provisions_a_non_git_workspace_and_renders_cross_service_env() {
-        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();
         let workspace = temporary.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            r#"version: 1
+            r#"version: 2
 project:
   name: myapp
 workspace:
@@ -868,9 +910,18 @@ services:
     expose: true
   web:
     expose: true
-    env:
-      API_URL: ${services.api.url}
+  worker: {}
+environment:
+  values:
+    API_ORIGIN: http://${services.api.host}
+    WORKER_BIND: ${services.worker.target_host}
+    WORKER_TARGET: ${services.worker.target}
 "#,
+        )
+        .unwrap();
+        fs::write(
+            workspace.join(".env.input"),
+            "# local settings\nSECRET=keep\nAPI_ORIGIN=http://old\n",
         )
         .unwrap();
 
@@ -888,14 +939,29 @@ services:
             result.services[0].aliases[0].hostname,
             "api.fix-auth.myapp.localhost"
         );
-        let contents = fs::read_to_string(workspace.join(".env.chappai")).unwrap();
-        assert!(contents.contains("API_URL=http://api.fix-auth.myapp.localhost"));
-        assert!(contents.contains("CHAPPAI_WEB_PORT=3001"));
+        let contents = fs::read_to_string(workspace.join(".env")).unwrap();
+        assert!(contents.contains("# local settings\nSECRET=keep\n"));
+        assert!(contents.contains("API_ORIGIN=http://api.fix-auth.myapp.localhost"));
+        assert!(contents.contains("WORKER_BIND=127.0.0.1"));
+        assert!(contents.contains("WORKER_TARGET=127.0.0.1:3002"));
+        assert!(!contents.contains("CHAPPAI_"));
+
+        fs::write(workspace.join(".env.input"), "SECRET=changed\n").unwrap();
+        app(&temporary)
+            .provision(ProvisionOptions {
+                path: workspace.clone(),
+                project_name: None,
+                workspace_name: None,
+            })
+            .unwrap();
+        let contents = fs::read_to_string(workspace.join(".env")).unwrap();
+        assert!(contents.contains("SECRET=keep"));
+        assert!(!contents.contains("SECRET=changed"));
     }
 
     #[test]
     fn shared_service_does_not_belong_to_a_workspace() {
-        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();
         let service = app(&temporary)
             .add_shared_service(SharedServiceOptions {
@@ -913,7 +979,7 @@ services:
 
     #[test]
     fn groups_workspace_blocks_within_stable_project_blocks() {
-        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();
         let app = app(&temporary);
         let cases = [
@@ -928,7 +994,7 @@ services:
             fs::write(
                 path.join("chappai.yaml"),
                 format!(
-                    "version: 1\nproject:\n  name: {project}\nworkspace:\n  name: {workspace}\nservices:\n  web:\n    expose: true\n"
+                    "version: 2\nproject:\n  name: {project}\nworkspace:\n  name: {workspace}\nservices:\n  web:\n    expose: true\n"
                 ),
             )
             .unwrap();
@@ -945,14 +1011,14 @@ services:
 
     #[test]
     fn stale_cleanup_preserves_shared_services() {
-        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();
         let app = app(&temporary);
         let workspace = temporary.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            "version: 1\nservices:\n  web:\n    expose: true\n",
+            "version: 2\nservices:\n  web:\n    expose: true\n",
         )
         .unwrap();
         app.provision(ProvisionOptions {
@@ -981,14 +1047,14 @@ services:
 
     #[test]
     fn invalid_environment_template_does_not_commit_registry_state() {
-        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();
         let app = app(&temporary);
         let workspace = temporary.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            "version: 1\nservices:\n  web:\n    env:\n      BAD: ${services.missing.url}\n",
+            "version: 2\nservices:\n  web: {}\nenvironment:\n  values:\n    BAD: ${services.missing.port}\n",
         )
         .unwrap();
 
@@ -1004,6 +1070,30 @@ services:
         assert!(registry.projects.is_empty());
         assert!(registry.workspaces.is_empty());
         assert!(registry.services.is_empty());
+    }
+
+    #[test]
+    fn route_host_is_rejected_for_an_unrouted_service() {
+        let _guard = crate::ports::port_test_guard();
+        let temporary = tempfile::tempdir().unwrap();
+        let app = app(&temporary);
+        let workspace = temporary.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("chappai.yaml"),
+            "version: 2\nservices:\n  worker: {}\nenvironment:\n  values:\n    WORKER_HOST: ${services.worker.host}\n",
+        )
+        .unwrap();
+
+        let error = app
+            .provision(ProvisionOptions {
+                path: workspace,
+                project_name: Some("demo".into()),
+                workspace_name: Some("default".into()),
+            })
+            .unwrap_err();
+        assert!(format!("{error:#}").contains("has no route"));
+        assert!(app.store.read().unwrap().services.is_empty());
     }
 
     #[test]
@@ -1023,14 +1113,14 @@ services:
 
     #[test]
     fn workspace_identity_survives_git_initialization_and_remote_changes() {
-        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();
         let app = app(&temporary);
         let workspace = temporary.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            "version: 1\nservices:\n  web:\n    expose: true\n",
+            "version: 2\nservices:\n  web:\n    expose: true\n",
         )
         .unwrap();
         app.provision(ProvisionOptions {
@@ -1082,7 +1172,7 @@ services:
     fn symlinked_environment_parent_does_not_commit_registry_state() {
         use std::os::unix::fs::symlink;
 
-        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();
         let app = app(&temporary);
         let workspace = temporary.path().join("workspace");
@@ -1092,7 +1182,7 @@ services:
         symlink(&outside, workspace.join("linked")).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            "version: 1\nenv_file: linked/dev.env\nservices:\n  web: {}\n",
+            "version: 2\nenvironment:\n  output: linked/dev.env\nservices:\n  web: {}\n",
         )
         .unwrap();
 
@@ -1109,14 +1199,14 @@ services:
 
     #[test]
     fn reprovision_migrates_credential_bearing_project_keys() {
-        let _guard = crate::ports::PORT_TEST_LOCK.lock().unwrap();
+        let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();
         let app = app(&temporary);
         let workspace = temporary.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            "version: 1\nservices:\n  web: {}\n",
+            "version: 2\nservices:\n  web: {}\n",
         )
         .unwrap();
         app.provision(ProvisionOptions {

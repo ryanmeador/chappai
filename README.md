@@ -32,13 +32,11 @@ cargo install --path .
 Add `chappai.yaml` at the root of your project:
 
 ```yaml
-version: 1
+version: 2
 
 services:
   web:
     expose: true
-    env:
-      API_URL: ${services.api.url}
 
   api:
     expose: true
@@ -46,19 +44,24 @@ services:
   worker:
     expose: false
 
+environment:
+  values:
+    WEB_PORT: ${services.web.port}
+    API_PORT: ${services.api.port}
+    API_URL: http://${services.api.host}
+
 commands:
-  start: overmind start
-  stop: overmind quit
+  start: ./bin/dev
 ```
 
-Services with `expose: true` receive a local hostname and Caddy route. Other services still receive a port and generated environment values.
+Services with `expose: true` receive a local hostname and Caddy route. Every service receives a port and can be referenced by `environment.values`.
 
-### 2. Provision a worktree
+### 2. Provision and start a worktree
 
 From any Git worktree for the project, run:
 
 ```sh
-chappai workspace provision
+chappai up
 ```
 
 For example, a worktree on branch `feat/live-search` produces names such as:
@@ -68,23 +71,21 @@ web.feat-live-search.myapp.localhost
 api.feat-live-search.myapp.localhost
 ```
 
-Provisioning prints the assigned ports, writes `.env.chappai`, and syncs the routes to Caddy. If Caddy is not running yet, the registration is kept and can be synced later:
+`up` provisions the workspace, updates `.env`, syncs its Caddy routes, and then replaces Chappai with `commands.start`. The start script remains responsible for loading `.env` in the way the project expects.
+
+If Caddy is not running yet, startup continues with a warning. Routes can be synced later:
 
 ```sh
 chappai caddy sync
 ```
 
-### 3. Start the application
-
-Provisioning does not launch services. Start them with your usual development command, or declare a convenience command in `chappai.yaml` and run:
+To prepare a workspace without starting it, use the lower-level command:
 
 ```sh
-chappai command start
+chappai workspace provision
 ```
 
-This runs `commands.start` once in the workspace and attaches it to the current terminal. Chappai does not monitor or restart it.
-
-### 4. Inspect or open services
+### 3. Inspect or open services
 
 ```sh
 chappai status
@@ -111,6 +112,10 @@ They can also be supplied while provisioning:
 chappai workspace provision --project myapp --name local-demo
 ```
 
+### Upgrading version 1 configuration
+
+Configuration version 2 introduced the `.env` merge workflow and `chappai up`. Move per-service `env` entries into `environment.values`, replace `env_file` with `environment.output`, and replace `chappai command start` with `chappai up`. Remove `commands.stop` and any other named commands because only `commands.start` is supported. Automatic `CHAPPAI_<SERVICE>_*` variables are no longer generated; add any values you still need explicitly under `environment.values`. Version 1 files are rejected with an explicit unsupported-version error.
+
 ## Glossary
 
 - **Project:** a logical application such as `myapp`. A project owns one port block and can contain several workspaces.
@@ -121,7 +126,8 @@ chappai workspace provision --project myapp --name local-demo
 ## Commands
 
 ```text
-chappai workspace provision [--path PATH] [--project NAME] [--name NAME]
+chappai up [--path PATH] [--project NAME] [--name NAME] [--no-caddy]
+chappai workspace provision [--path PATH] [--project NAME] [--name NAME] [--no-caddy]
 chappai workspace release [--path PATH]
 chappai service add NAME [--port PORT] [--host HOST]
 chappai service remove NAME
@@ -132,7 +138,6 @@ chappai caddy sync
 chappai env [--path PATH]
 chappai open SERVICE [--print]
 chappai dashboard [--port PORT] [--no-open]
-chappai command NAME [--path PATH]
 ```
 
 Shared services are persistent and do not belong to a workspace:
@@ -193,35 +198,40 @@ services:
 
   web:
     expose: true
-    env:
-      API_URL: ${services.api.url}
+
+environment:
+  output: .env
+  input: .env.input
+  values:
+    API_PORT: ${services.api.port}
+    API_URL: http://${services.api.host}
 ```
 
 Health checks power `chappai status` and the dashboard. The HTTP path is an endpoint provided by your application, not by Chappai. A `2xx` or `3xx` response is considered up.
 
 If the service does not expose a health endpoint, use `type: tcp` or omit `health`; both treat a successful TCP connection as up.
 
-Supported substitutions for an API service in workspace `feat-live-search` of project `myapp`:
+Environment substitutions are declared only in `chappai.yaml`. The available values for an API service in workspace `feat-live-search` of project `myapp` are:
 
 ```text
 ${services.api.port}    -> 3000
-${services.api.url}     -> http://api.feat-live-search.myapp.localhost
 ${services.api.host}    -> api.feat-live-search.myapp.localhost
+${services.api.target_host} -> 127.0.0.1
 ${services.api.target}  -> 127.0.0.1:3000
 ${workspace.name}       -> feat-live-search
 ${project.name}         -> myapp
 ```
 
-The generated file also contains namespaced values. For that same API service, Chappai writes:
+`port`, `target_host`, and `target` exist for every service. `host` is the routed hostname and optional nonstandard Caddy port; using it for a service without a route is an error. The URL scheme remains explicit in your mapping, as in `http://${services.api.host}`.
+
+Chappai reads `.env` when it exists. Otherwise, it starts from `.env.input` when available. It replaces or appends only keys listed under `environment.values`, preserving unrelated assignments, comments, and ordering. For the configuration above, it writes:
 
 ```text
-CHAPPAI_API_PORT=3000
-CHAPPAI_API_URL=http://api.feat-live-search.myapp.localhost
-CHAPPAI_API_HOST=api.feat-live-search.myapp.localhost
-CHAPPAI_API_TARGET=127.0.0.1:3000
+API_PORT=3000
+API_URL=http://api.feat-live-search.myapp.localhost
 ```
 
-Set `env_file` to another relative path inside the workspace if needed.
+`output` and `input` are configurable workspace-relative paths. The input file is used only to bootstrap a missing output file; after that, the output is the source for subsequent updates. Duplicate definitions or multiline values for a managed key are rejected rather than rewritten ambiguously.
 
 ## Caddy Integration
 

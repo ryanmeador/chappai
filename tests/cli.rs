@@ -9,9 +9,15 @@ fn provisions_and_lists_a_workspace() {
     let data = temporary.path().join("data");
     let config = temporary.path().join("config");
     fs::create_dir(&workspace).unwrap();
+    fs::create_dir(&config).unwrap();
+    fs::write(
+        config.join("config.yaml"),
+        "caddy:\n  public_origin: http://{host}:8080\n",
+    )
+    .unwrap();
     fs::write(
         workspace.join("chappai.yaml"),
-        "version: 1\nproject:\n  name: demo\nservices:\n  api:\n    expose: true\n",
+        "version: 2\nproject:\n  name: demo\nservices:\n  api:\n    expose: true\n",
     )
     .unwrap();
 
@@ -22,9 +28,7 @@ fn provisions_and_lists_a_workspace() {
         .arg(&workspace)
         .assert()
         .success()
-        .stdout(predicate::str::contains(
-            "api\t3000\thttp://api.default.demo.localhost",
-        ));
+        .stdout(predicate::str::contains("api.default.demo.localhost:8080"));
 
     cargo_bin_cmd!("chappai")
         .args(["--data-dir", data.to_str().unwrap()])
@@ -32,7 +36,7 @@ fn provisions_and_lists_a_workspace() {
         .arg("list")
         .assert()
         .success()
-        .stdout(predicate::str::contains("default.demo\tapi\t3000"));
+        .stdout(predicate::str::contains("default.demo\tapi\t"));
 
     cargo_bin_cmd!("chappai")
         .args(["--data-dir", data.to_str().unwrap()])
@@ -40,7 +44,7 @@ fn provisions_and_lists_a_workspace() {
         .args(["open", "api", "--print"])
         .assert()
         .success()
-        .stdout("http://api.default.demo.localhost\n");
+        .stdout("http://api.default.demo.localhost:8080\n");
 
     cargo_bin_cmd!("chappai")
         .args(["--data-dir", data.to_str().unwrap()])
@@ -58,4 +62,59 @@ fn provisions_and_lists_a_workspace() {
         .assert()
         .success()
         .stdout("removed 1 workspaces and 1 services\n");
+}
+
+#[test]
+fn up_provisions_before_executing_the_start_command() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = temporary.path().join("workspace");
+    let data = temporary.path().join("data");
+    let config = temporary.path().join("config");
+    fs::create_dir(&workspace).unwrap();
+    fs::write(
+        workspace.join("chappai.yaml"),
+        "version: 2\nproject:\n  name: demo\nservices:\n  api: {}\nenvironment:\n  values:\n    API_PORT: ${services.api.port}\ncommands:\n  start: test -f .env && printf started > started.txt\n",
+    )
+    .unwrap();
+
+    cargo_bin_cmd!("chappai")
+        .args(["--data-dir", data.to_str().unwrap()])
+        .args(["--config-dir", config.to_str().unwrap()])
+        .args(["up", "--no-caddy", "--path"])
+        .arg(&workspace)
+        .assert()
+        .success();
+
+    assert_eq!(
+        fs::read_to_string(workspace.join("started.txt")).unwrap(),
+        "started"
+    );
+    let contents = fs::read_to_string(workspace.join(".env")).unwrap();
+    assert!(contents.starts_with("API_PORT="));
+}
+
+#[test]
+fn up_without_a_start_command_has_no_provisioning_side_effects() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = temporary.path().join("workspace");
+    let data = temporary.path().join("data");
+    let config = temporary.path().join("config");
+    fs::create_dir(&workspace).unwrap();
+    fs::write(
+        workspace.join("chappai.yaml"),
+        "version: 2\nservices:\n  api: {}\n",
+    )
+    .unwrap();
+
+    cargo_bin_cmd!("chappai")
+        .args(["--data-dir", data.to_str().unwrap()])
+        .args(["--config-dir", config.to_str().unwrap()])
+        .args(["up", "--no-caddy", "--path"])
+        .arg(&workspace)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("commands.start is required"));
+
+    assert!(!workspace.join(".env").exists());
+    assert!(!data.join("registry.json").exists());
 }
