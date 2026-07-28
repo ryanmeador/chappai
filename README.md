@@ -1,19 +1,21 @@
 # Chappai
 
-Chappai is a cross-platform local service registry and Caddy routing manager. It assigns stable ports to project workspaces, renders cross-service environment files, publishes hostname routes through Caddy, and provides a local dashboard.
+Chappai gives each local development environment its own stable ports and memorable hostnames. It is designed for parallel coding-agent workflows, where every task may run in a separate Git worktree with its own copy of the application.
+
+Provision a worktree and Chappai allocates its ports, generates its environment file, and adds its routes to Caddy:
 
 ```text
-api.fix-auth.myapp.localhost -> 127.0.0.1:3000
-web.fix-auth.myapp.localhost -> 127.0.0.1:3001
+api.feat-live-search.myapp.localhost -> 127.0.0.1:3000
+web.feat-live-search.myapp.localhost -> 127.0.0.1:3001
 ```
 
-Chappai does not create Git worktrees, run Caddy, or supervise application processes. It works with manually started processes, Overmind, Docker Compose, package scripts, systemd, and launchd.
+Chappai manages the network identity and configuration of your services, not their processes. Keep starting them with whatever already fits your project: a package script, Docker Compose, Overmind, systemd, launchd, or a terminal command.
 
 ## Requirements
 
 - macOS or Linux
 - Caddy 2 with its Admin API enabled for hostname routing
-- Git only when using Git-aware workspace discovery
+- Optional: Git for automatic worktree discovery and naming
 
 ## Install
 
@@ -25,7 +27,9 @@ cargo install --path .
 
 ## Quick Start
 
-Add `chappai.yaml` to a project:
+### 1. Describe the services
+
+Add `chappai.yaml` at the root of your project:
 
 ```yaml
 version: 1
@@ -47,26 +51,72 @@ commands:
   stop: overmind quit
 ```
 
-Provision the current Git worktree:
+Services with `expose: true` receive a local hostname and Caddy route. Other services still receive a port and generated environment values.
+
+### 2. Provision a worktree
+
+From any Git worktree for the project, run:
 
 ```sh
 chappai workspace provision
 ```
 
-For an ordinary directory, declare names or pass them on the command line:
+For example, a worktree on branch `feat/live-search` produces names such as:
+
+```text
+web.feat-live-search.myapp.localhost
+api.feat-live-search.myapp.localhost
+```
+
+Provisioning prints the assigned ports, writes `.env.chappai`, and syncs the routes to Caddy. If Caddy is not running yet, the registration is kept and can be synced later:
+
+```sh
+chappai caddy sync
+```
+
+### 3. Start the application
+
+Provisioning does not launch services. Start them with your usual development command, or declare a convenience command in `chappai.yaml` and run:
+
+```sh
+chappai command start
+```
+
+This runs `commands.start` once in the workspace and attaches it to the current terminal. Chappai does not monitor or restart it.
+
+### 4. Inspect or open services
+
+```sh
+chappai status
+chappai open web
+chappai dashboard
+```
+
+`status` checks registered targets and Caddy state. `open` launches a service URL, and `dashboard` provides the same registry in a browser.
+
+### Directories without Git
+
+Git is optional. In a regular directory, provide the project and workspace names in `chappai.yaml`:
 
 ```yaml
 project:
   name: myapp
 workspace:
-  name: fix-auth
+  name: local-demo
 ```
+
+They can also be supplied while provisioning:
 
 ```sh
-chappai workspace provision --project myapp --name fix-auth
+chappai workspace provision --project myapp --name local-demo
 ```
 
-Provisioning writes `.env.chappai`, reserves ports, and attempts an idempotent Caddy sync. If Caddy is stopped, registration succeeds with a warning; run `chappai caddy sync` after starting it. Use `--no-caddy` for intentionally offline mutations.
+## Glossary
+
+- **Project:** a logical application such as `myapp`. A project owns one port block and can contain several workspaces.
+- **Workspace:** one independently runnable copy of a project. Usually this is a Git worktree named from its branch, such as `feat-live-search`; it can also be an ordinary directory with an explicit name.
+- **Service:** one HTTP-capable process endpoint within a workspace or shared globally, such as `api`, `web`, or `opencode`. A service has a target host and port, plus zero or more hostname aliases.
+- **Shared service:** a service not attached to a workspace, intended to outlive short-lived worktrees, such as a local OpenCode instance.
 
 ## Commands
 
@@ -91,8 +141,6 @@ Shared services are persistent and do not belong to a workspace:
 chappai service add opencode --port 4096
 chappai service add qwen --port 8081 --alias qwen.llama.localhost
 ```
-
-`chappai command start` executes the declared command in the workspace with inherited input and output. Chappai exits with the command and does not restart or monitor it.
 
 ## Port Layout
 
@@ -141,23 +189,39 @@ services:
     # remote_aliases: [api.example.ts.net]
     health:
       type: http
-      path: /health
+      path: /ready
+
+  web:
+    expose: true
     env:
-      DATABASE_URL: ${services.database.url}
+      API_URL: ${services.api.url}
 ```
 
-Supported substitutions:
+Health checks power `chappai status` and the dashboard. The HTTP path is an endpoint provided by your application, not by Chappai. A `2xx` or `3xx` response is considered up.
+
+If the service does not expose a health endpoint, use `type: tcp` or omit `health`; both treat a successful TCP connection as up.
+
+Supported substitutions for an API service in workspace `feat-live-search` of project `myapp`:
 
 ```text
-${services.<name>.port}
-${services.<name>.url}
-${services.<name>.host}
-${services.<name>.target}
-${workspace.name}
-${project.name}
+${services.api.port}    -> 3000
+${services.api.url}     -> http://api.feat-live-search.myapp.localhost
+${services.api.host}    -> api.feat-live-search.myapp.localhost
+${services.api.target}  -> 127.0.0.1:3000
+${workspace.name}       -> feat-live-search
+${project.name}         -> myapp
 ```
 
-The generated file also contains namespaced values such as `CHAPPAI_API_PORT`, `CHAPPAI_API_URL`, `CHAPPAI_API_HOST`, and `CHAPPAI_API_TARGET`. Set `env_file` to another relative path inside the workspace if needed.
+The generated file also contains namespaced values. For that same API service, Chappai writes:
+
+```text
+CHAPPAI_API_PORT=3000
+CHAPPAI_API_URL=http://api.feat-live-search.myapp.localhost
+CHAPPAI_API_HOST=api.feat-live-search.myapp.localhost
+CHAPPAI_API_TARGET=127.0.0.1:3000
+```
+
+Set `env_file` to another relative path inside the workspace if needed.
 
 ## Caddy Integration
 
