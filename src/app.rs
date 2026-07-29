@@ -88,6 +88,10 @@ impl App {
         Self { paths, store }
     }
 
+    pub(crate) fn dashboard_lock_path(&self) -> PathBuf {
+        self.paths.dashboard_lock()
+    }
+
     pub fn provision(&self, options: ProvisionOptions) -> Result<ProvisionResult> {
         let requested_path = std::fs::canonicalize(&options.path)
             .with_context(|| format!("resolve workspace path {}", options.path.display()))?;

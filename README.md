@@ -137,7 +137,7 @@ chappai cleanup [--yes]
 chappai caddy sync
 chappai env [--path PATH]
 chappai open SERVICE [--print]
-chappai dashboard [--port PORT] [--no-open]
+chappai dashboard [--port PORT] [--no-open] [--no-caddy]
 ```
 
 Shared services are persistent and do not belong to a workspace:
@@ -146,6 +146,18 @@ Shared services are persistent and do not belong to a workspace:
 chappai service add opencode --port 4096
 chappai service add qwen --port 8081 --alias qwen.llama.localhost
 ```
+
+### Persistent dashboard
+
+The dashboard runs in the foreground and can be supervised by launchd, systemd, or another process manager. Disable its interactive browser launch and choose a stable port in the service definition:
+
+```sh
+chappai dashboard --no-open --port 3999
+```
+
+Only one dashboard can use a Chappai data directory at a time. The running process holds `dashboard.lock` and records its routed and loopback URLs there. A later interactive `chappai dashboard` invocation opens the running instance instead of starting another server; with `--no-open`, it prints the running instance and exits successfully. A requested `--port` does not replace an instance that is already running.
+
+The browser reloads the registry every five seconds, so changes made by provisioning and other Chappai commands appear without restarting the dashboard. Editing a workspace's `chappai.yaml` alone does not change the registry; run `chappai up` or `chappai workspace provision` to apply it.
 
 ## Port Layout
 

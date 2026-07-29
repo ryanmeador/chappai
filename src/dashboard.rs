@@ -1,10 +1,16 @@
 use crate::app::{App, SharedServiceOptions};
 use crate::caddy::SyncOptions;
+use crate::http::HttpClient;
 use crate::platform;
 use crate::url_parse::ParsedUrl;
 use anyhow::{Context, Result, bail};
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::net::TcpListener;
+use std::path::Path;
+use std::thread;
+use std::time::{Duration, Instant};
 use tiny_http::{Header, Method, Request, Response, Server, StatusCode};
 use uuid::Uuid;
 
@@ -19,10 +25,37 @@ pub struct DashboardOptions {
     pub sync_caddy: bool,
 }
 
+#[derive(Debug, Deserialize, PartialEq, Eq, Serialize)]
+struct DashboardInstance {
+    pid: u32,
+    public_url: String,
+    backend_url: String,
+}
+
+enum DashboardLock {
+    Acquired(File),
+    Running(File),
+}
+
 pub fn run(app: App, options: DashboardOptions) -> Result<()> {
     if options.port == Some(0) {
         bail!("dashboard port must be greater than zero");
     }
+    let mut dashboard_lock = match acquire_dashboard_lock(&app.dashboard_lock_path())? {
+        DashboardLock::Acquired(file) => file,
+        DashboardLock::Running(mut file) => {
+            let instance = wait_for_dashboard_instance(&mut file)?;
+            let url = reachable_dashboard_url(&instance);
+            println!(
+                "dashboard\t{url}\tbackend {}\talready running (pid {})",
+                instance.backend_url, instance.pid
+            );
+            if options.open {
+                platform::open_url(&url)?;
+            }
+            return Ok(());
+        }
+    };
     let existing = app.shared_service("chappai")?;
     let requested_port = options
         .port
@@ -68,6 +101,14 @@ pub fn run(app: App, options: DashboardOptions) -> Result<()> {
             Err(error) => eprintln!("warning: Caddy was not synchronized: {error:#}"),
         }
     }
+    publish_dashboard_instance(
+        &mut dashboard_lock,
+        &DashboardInstance {
+            pid: std::process::id(),
+            public_url: public_url.clone(),
+            backend_url: format!("http://{address}"),
+        },
+    )?;
     println!("dashboard\t{public_url}\tbackend {address}");
     if options.open {
         platform::open_url(&public_url)?;
@@ -80,6 +121,68 @@ pub fn run(app: App, options: DashboardOptions) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn acquire_dashboard_lock(path: &Path) -> Result<DashboardLock> {
+    let parent = path.parent().context("dashboard lock path has no parent")?;
+    std::fs::create_dir_all(parent)
+        .with_context(|| format!("create data directory {}", parent.display()))?;
+    let file = OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .read(true)
+        .write(true)
+        .open(path)
+        .with_context(|| format!("open dashboard lock {}", path.display()))?;
+    match file.try_lock() {
+        Ok(()) => {
+            file.set_len(0).context("clear dashboard lock metadata")?;
+            Ok(DashboardLock::Acquired(file))
+        }
+        Err(TryLockError::WouldBlock) => Ok(DashboardLock::Running(file)),
+        Err(TryLockError::Error(error)) => Err(error).context("lock dashboard process"),
+    }
+}
+
+fn publish_dashboard_instance(file: &mut File, instance: &DashboardInstance) -> Result<()> {
+    file.set_len(0)
+        .context("clear dashboard instance metadata")?;
+    file.seek(SeekFrom::Start(0))
+        .context("seek dashboard instance metadata")?;
+    serde_json::to_writer(&mut *file, instance).context("serialize dashboard instance metadata")?;
+    file.write_all(b"\n")
+        .context("finish dashboard instance metadata")?;
+    file.flush().context("flush dashboard instance metadata")
+}
+
+fn wait_for_dashboard_instance(file: &mut File) -> Result<DashboardInstance> {
+    let deadline = Instant::now() + Duration::from_secs(15);
+    loop {
+        file.seek(SeekFrom::Start(0))
+            .context("seek dashboard instance metadata")?;
+        let mut contents = String::new();
+        file.read_to_string(&mut contents)
+            .context("read dashboard instance metadata")?;
+        if let Ok(instance) = serde_json::from_str(&contents) {
+            return Ok(instance);
+        }
+        if Instant::now() >= deadline {
+            bail!("dashboard is already starting but has not published its address");
+        }
+        thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn reachable_dashboard_url(instance: &DashboardInstance) -> String {
+    if instance.public_url == instance.backend_url
+        || HttpClient::new(Duration::from_millis(500))
+            .get_status(&instance.public_url)
+            .is_ok_and(|status| (200..400).contains(&status))
+    {
+        instance.public_url.clone()
+    } else {
+        instance.backend_url.clone()
+    }
 }
 
 fn handle_request(app: &App, request: Request, token: &str) -> Result<()> {
@@ -274,6 +377,7 @@ fn respond(request: Request, status: StatusCode, content_type: &str, body: Strin
 mod tests {
     use super::*;
     use crate::paths::AppPaths;
+    use std::fs;
     use std::thread;
 
     #[test]
@@ -281,6 +385,102 @@ mod tests {
         assert!(HTML.contains("__CHAPPAI_TOKEN__"));
         assert!(CSS.contains(":root"));
         assert!(JAVASCRIPT.contains("/api/status"));
+    }
+
+    #[test]
+    fn dashboard_lock_advertises_the_running_instance() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("data/dashboard.lock");
+        let mut owner = match acquire_dashboard_lock(&path).unwrap() {
+            DashboardLock::Acquired(file) => file,
+            DashboardLock::Running(_) => panic!("first dashboard did not acquire the lock"),
+        };
+        let expected = DashboardInstance {
+            pid: 42,
+            public_url: "http://chappai.localhost".into(),
+            backend_url: "http://127.0.0.1:3999".into(),
+        };
+        publish_dashboard_instance(&mut owner, &expected).unwrap();
+
+        let mut contender = match acquire_dashboard_lock(&path).unwrap() {
+            DashboardLock::Running(file) => file,
+            DashboardLock::Acquired(_) => panic!("second dashboard acquired the lock"),
+        };
+        assert_eq!(
+            wait_for_dashboard_instance(&mut contender).unwrap(),
+            expected
+        );
+    }
+
+    #[test]
+    fn dashboard_lock_waits_for_startup_metadata() {
+        let temporary = tempfile::tempdir().unwrap();
+        let path = temporary.path().join("data/dashboard.lock");
+        let mut owner = match acquire_dashboard_lock(&path).unwrap() {
+            DashboardLock::Acquired(file) => file,
+            DashboardLock::Running(_) => panic!("first dashboard did not acquire the lock"),
+        };
+        let mut contender = match acquire_dashboard_lock(&path).unwrap() {
+            DashboardLock::Running(file) => file,
+            DashboardLock::Acquired(_) => panic!("second dashboard acquired the lock"),
+        };
+        let expected = DashboardInstance {
+            pid: 42,
+            public_url: "http://127.0.0.1:3999".into(),
+            backend_url: "http://127.0.0.1:3999".into(),
+        };
+        let waiter = thread::spawn(move || wait_for_dashboard_instance(&mut contender).unwrap());
+        thread::sleep(Duration::from_millis(50));
+        publish_dashboard_instance(&mut owner, &expected).unwrap();
+
+        assert_eq!(waiter.join().unwrap(), expected);
+    }
+
+    #[test]
+    fn acquiring_an_unlocked_dashboard_lock_clears_stale_metadata() {
+        let temporary = tempfile::tempdir().unwrap();
+        let data = temporary.path().join("data");
+        fs::create_dir(&data).unwrap();
+        let path = data.join("dashboard.lock");
+        fs::write(&path, "stale metadata").unwrap();
+
+        let _owner = match acquire_dashboard_lock(&path).unwrap() {
+            DashboardLock::Acquired(file) => file,
+            DashboardLock::Running(_) => panic!("stale lock was treated as running"),
+        };
+        assert_eq!(fs::read_to_string(path).unwrap(), "");
+    }
+
+    #[test]
+    fn a_second_dashboard_invocation_uses_the_running_instance() {
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = AppPaths {
+            data_dir: temporary.path().join("data"),
+            config_dir: temporary.path().join("config"),
+        };
+        let mut owner = match acquire_dashboard_lock(&paths.dashboard_lock()).unwrap() {
+            DashboardLock::Acquired(file) => file,
+            DashboardLock::Running(_) => panic!("first dashboard did not acquire the lock"),
+        };
+        publish_dashboard_instance(
+            &mut owner,
+            &DashboardInstance {
+                pid: 42,
+                public_url: "http://127.0.0.1:3999".into(),
+                backend_url: "http://127.0.0.1:3999".into(),
+            },
+        )
+        .unwrap();
+
+        run(
+            App::new(paths),
+            DashboardOptions {
+                port: Some(4999),
+                open: false,
+                sync_caddy: true,
+            },
+        )
+        .unwrap();
     }
 
     #[test]
