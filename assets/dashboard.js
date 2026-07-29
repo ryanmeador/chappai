@@ -17,9 +17,12 @@ function render(data) {
   registry.replaceChildren();
   const caddy = document.querySelector('#caddy');
   caddy.className = `gateway ${data.caddy.reachable && data.caddy.in_sync ? 'up' : 'warn'}`;
-  caddy.textContent = data.caddy.reachable
-    ? `CADDY ${data.caddy.in_sync ? 'SYNCED' : 'DRIFT'} · ${data.caddy.server || 'unknown'}`
-    : 'CADDY OFFLINE';
+  caddy.textContent = !data.caddy.reachable
+    ? 'CADDY OFFLINE'
+    : data.caddy.error
+      ? 'CADDY CONFIG ERROR'
+      : `CADDY ${data.caddy.in_sync ? 'SYNCED' : 'DRIFT'} · ${data.caddy.server || 'unknown'}`;
+  caddy.title = data.caddy.error || '';
   document.querySelector('#summary').textContent = `${data.services.length} services · ${data.workspaces.length} workspaces`;
 
   const shared = data.services.filter(service => !service.workspace_id);

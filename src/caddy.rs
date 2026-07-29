@@ -47,6 +47,10 @@ impl CaddyClient {
         let client = HttpClient::new(Duration::from_secs(3));
         let base = admin_url.trim_end_matches('/');
 
+        let response = client.get(&format!("{base}/config/"))?;
+        let (config, _) = response_json(response, "read Caddy configuration")?;
+        http_app(&config)?;
+
         for _ in 0..4 {
             let response = client.get(&format!("{base}/config/apps/http"))?;
             let (http_app, etag) = response_json(response, "read Caddy HTTP configuration")?;
@@ -139,7 +143,13 @@ impl CaddyClient {
     }
 
     pub fn status(registry: &Registry) -> CaddyStatus {
-        match Self::status_inner(registry) {
+        let admin_url = std::env::var("CADDY_ADMIN")
+            .unwrap_or_else(|_| registry.settings.caddy.admin_url.clone());
+        Self::status_at(registry, &admin_url)
+    }
+
+    fn status_at(registry: &Registry, admin_url: &str) -> CaddyStatus {
+        match Self::status_inner(registry, admin_url) {
             Ok(status) => status,
             Err(error) => CaddyStatus {
                 reachable: false,
@@ -150,17 +160,28 @@ impl CaddyClient {
         }
     }
 
-    fn status_inner(registry: &Registry) -> Result<CaddyStatus> {
-        let admin_url = std::env::var("CADDY_ADMIN")
-            .unwrap_or_else(|_| registry.settings.caddy.admin_url.clone());
-        validate_admin_url(&admin_url, false)?;
+    fn status_inner(registry: &Registry, admin_url: &str) -> Result<CaddyStatus> {
+        validate_admin_url(admin_url, false)?;
         let client = HttpClient::new(Duration::from_secs(1));
-        let response = client.get(&format!(
-            "{}/config/apps/http",
-            admin_url.trim_end_matches('/')
-        ))?;
-        let (http_app, _) = response_json(response, "read Caddy HTTP configuration")?;
-        let servers = servers(&http_app)?;
+        let response = client.get(&format!("{}/config/", admin_url.trim_end_matches('/')))?;
+        let configured = (|| {
+            let (config, _) = response_json(response, "read Caddy configuration")?;
+            let http_app = http_app(&config)?;
+            Self::status_from_http(registry, http_app)
+        })();
+        match configured {
+            Ok(status) => Ok(status),
+            Err(error) => Ok(CaddyStatus {
+                reachable: true,
+                in_sync: false,
+                server: registry.settings.caddy.resolved_server.clone(),
+                error: Some(format!("{error:#}")),
+            }),
+        }
+    }
+
+    fn status_from_http(registry: &Registry, http_app: &Value) -> Result<CaddyStatus> {
+        let servers = servers(http_app)?;
         let server_name = select_server(servers, registry.settings.caddy.server.as_deref())?;
         let expected = build_owned_route(&registry.services);
         let actual = servers
@@ -179,6 +200,15 @@ impl CaddyClient {
             error: None,
         })
     }
+}
+
+fn http_app(config: &Value) -> Result<&Value> {
+    config
+        .get("apps")
+        .and_then(|apps| apps.get("http"))
+        .context(
+            "Caddy is reachable but has no HTTP configuration; start it with a config containing apps.http.servers",
+        )
 }
 
 fn response_json(response: HttpResponse, action: &str) -> Result<(Value, Option<String>)> {
@@ -377,6 +407,7 @@ mod tests {
     use super::*;
     use crate::model::{Exposure, Service};
     use chrono::Utc;
+    use std::thread;
     use uuid::Uuid;
 
     fn service(local_only: bool) -> Service {
@@ -396,6 +427,46 @@ mod tests {
             created_at: Utc::now(),
             updated_at: Utc::now(),
         }
+    }
+
+    fn status_from_config(body: &str) -> CaddyStatus {
+        let server = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let admin_url = format!("http://{}", server.server_addr());
+        let body = body.to_owned();
+        let responder = thread::spawn(move || {
+            let request = server.recv().unwrap();
+            assert_eq!(request.url(), "/config/");
+            request
+                .respond(tiny_http::Response::from_string(body))
+                .unwrap();
+        });
+        let status = CaddyClient::status_at(&Registry::default(), &admin_url);
+        responder.join().unwrap();
+        status
+    }
+
+    #[test]
+    fn blank_config_is_reachable_with_an_actionable_error() {
+        let status = status_from_config("null");
+
+        assert!(status.reachable);
+        assert!(!status.in_sync);
+        assert!(
+            status
+                .error
+                .unwrap()
+                .contains("config containing apps.http.servers")
+        );
+    }
+
+    #[test]
+    fn configured_http_app_is_reachable() {
+        let status = status_from_config(include_str!("../tests/fixtures/caddy.json"));
+
+        assert!(status.reachable);
+        assert!(!status.in_sync);
+        assert_eq!(status.server.as_deref(), Some("local"));
+        assert!(status.error.is_none());
     }
 
     #[test]

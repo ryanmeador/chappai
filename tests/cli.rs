@@ -49,6 +49,7 @@ fn provisions_and_lists_a_workspace() {
     cargo_bin_cmd!("chappai")
         .args(["--data-dir", data.to_str().unwrap()])
         .args(["--config-dir", config.to_str().unwrap()])
+        .env("CADDY_ADMIN", "http://127.0.0.1:1")
         .args(["status", "--json"])
         .assert()
         .success()

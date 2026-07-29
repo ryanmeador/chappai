@@ -14,7 +14,7 @@ Chappai manages the network identity and configuration of your services, not the
 ## Requirements
 
 - macOS or Linux
-- Caddy 2 with its Admin API enabled for hostname routing
+- Caddy 2
 - Optional: Git for automatic worktree discovery and naming
 
 ## Install
@@ -24,6 +24,48 @@ Build from this checkout:
 ```sh
 cargo install --path .
 ```
+
+## Set Up Caddy
+
+Chappai adds hostname routes to a running Caddy HTTP server through Caddy's Admin API. Caddy therefore needs one initial server that establishes where to receive HTTP traffic. For the standard setup, its entire Caddyfile can be:
+
+```caddyfile
+:80
+```
+
+This creates an HTTP server on port 80 without defining any routes. Chappai owns only its tagged route subtree and leaves any other Caddy configuration intact. Because Caddy listens on all interfaces by default, this setup also supports explicitly configured remote aliases; Chappai's `.localhost` routes still reject clients that are not connecting over loopback.
+
+### macOS with Homebrew
+
+Install Caddy if necessary:
+
+```sh
+brew install caddy
+```
+
+Homebrew's service reads `$(brew --prefix)/etc/Caddyfile`. This is normally `/opt/homebrew/etc/Caddyfile` on Apple Silicon and `/usr/local/etc/Caddyfile` on Intel macOS. Create that file with the `:80` configuration above, then validate and start it:
+
+```sh
+caddy validate --config "$(brew --prefix)/etc/Caddyfile"
+brew services start caddy
+```
+
+If the service was already started, apply the new Caddyfile with `brew services restart caddy` instead. Check it with `brew services info caddy`; `Running: true` confirms the service is active. If startup fails, inspect `$(brew --prefix)/var/log/caddy.log`; a missing Caddyfile or another process already using port 80 are the most likely causes.
+
+### Linux with systemd
+
+Install Caddy using its official distribution package so that the `caddy` user and `caddy.service` are configured for you. The official service reads `/etc/caddy/Caddyfile` and has permission to listen on port 80. Put the `:80` configuration above in that file, then validate and start it:
+
+```sh
+sudo caddy validate --config /etc/caddy/Caddyfile
+sudo systemctl enable --now caddy
+```
+
+If the service was already running, apply the new Caddyfile with `sudo systemctl restart caddy`. Check it with `systemctl status caddy`. If startup fails, inspect its logs with `journalctl -u caddy --no-pager`; a configuration error or another process already using port 80 are the most likely causes.
+
+A Caddy binary run directly as an ordinary Linux user usually cannot listen on ports below 1024. Prefer the official systemd service. If that is not possible, use `:8080` in your Caddyfile and run `caddy run --config /path/to/Caddyfile`; Chappai will include `:8080` in generated URLs.
+
+Do not start Caddy with bare `caddy run`. Without a Caddyfile or `--config`, that command starts only the Admin API with a blank configuration, so there is no HTTP server for Chappai to manage. Chappai detects and reports both an unavailable Admin API and a reachable but unconfigured Caddy instance when it synchronizes routes.
 
 ## Quick Start
 
@@ -73,7 +115,7 @@ api.feat-live-search.myapp.localhost
 
 `up` provisions the workspace, updates `.env`, syncs its Caddy routes, and then replaces Chappai with `commands.start`. The start script remains responsible for loading `.env` in the way the project expects.
 
-If Caddy is not running yet, startup continues with a warning. Routes can be synced later:
+If Caddy is temporarily unavailable, startup continues with a warning. Routes can be synced after Caddy is running:
 
 ```sh
 chappai caddy sync
@@ -248,6 +290,8 @@ API_URL=http://api.feat-live-search.myapp.localhost
 ## Caddy Integration
 
 Chappai reads Caddy's live JSON configuration through the Admin API. It selects the server already containing `@id: chappai.routes.v1`, or the only suitable HTTP server. Multiple plausible servers require `caddy.server` or `--server`.
+
+Caddy must be started with a configuration containing `apps.http.servers`; see [Set Up Caddy](#set-up-caddy). Chappai reports a blank Caddy configuration as reachable but unconfigured rather than replacing the root configuration.
 
 The scheme and port are inferred from the selected server's listeners. Standard ports are omitted; nonstandard listeners produce URLs such as `http://api.demo.localhost:8080`. Override unusual setups with `caddy.public_origin` or `--public-origin`, which must contain `{host}`.
 
