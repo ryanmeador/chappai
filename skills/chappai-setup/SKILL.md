@@ -20,7 +20,7 @@ Ask a short question only when service boundaries, the start command, or which s
 
 ## Write chappai.yaml
 
-Create or update only the project-root `chappai.yaml`. Chappai configuration is strict: do not add undocumented fields.
+Create or update only the project-root `chappai.yaml`. When bootstrapping a project with no environment-file convention, also ensure Chappai's generated `.env` is ignored by version control. Chappai configuration is strict: do not add undocumented fields.
 
 ```yaml
 services:
@@ -52,8 +52,21 @@ Apply these rules:
 - Do not set `port` unless the application cannot accept a Chappai-assigned port.
 - Map only the environment variables the application actually consumes under `environment.values`. Use `${services.<name>.port}` for listener ports and `http://${services.<name>.host}` for routed URLs.
 - Keep the application's existing environment file convention. Chappai defaults to merging managed values into `.env`, using `.env.input` only to bootstrap a missing `.env`.
+- If the project has no existing environment-file convention, add `.env` to its `.gitignore` without removing existing ignore rules. Do not add it when an existing convention already determines which generated environment files are ignored.
 - Set `commands.start` to the existing project development command when one is known. Do not invent a process manager or change scripts merely to use Chappai.
 - For directories that are not Git worktrees, add `project.name` and `workspace.name`, or explain that the user must pass `--project` and `--name` when provisioning.
+
+## Persistent Shared Services
+
+Chappai can register an HTTP service that outlives individual worktrees, such as a locally running OpenCode instance. Shared services are global registrations, not entries in a project's `chappai.yaml`.
+
+When the user asks to expose a persistent local service, or the project explicitly depends on one, confirm its host and port and register it separately:
+
+```sh
+chappai service add opencode --port 4096
+```
+
+Use `--host` for a non-loopback target, `--no-expose` when it should not receive a hostname route, and `chappai service remove NAME` to unregister it. Do not register persistent services by default, and do not use them for processes that should run independently in every worktree. Chappai registers and routes these services but does not supervise their processes; retain the user's existing launch mechanism.
 
 ## Verify Safely
 
