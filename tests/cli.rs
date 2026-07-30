@@ -17,7 +17,7 @@ fn provisions_and_lists_a_workspace() {
     .unwrap();
     fs::write(
         workspace.join("chappai.yaml"),
-        "version: 2\nproject:\n  name: demo\nservices:\n  api:\n    expose: true\n",
+        "project:\n  name: demo\nservices:\n  api:\n    expose: true\n",
     )
     .unwrap();
 
@@ -74,7 +74,7 @@ fn up_provisions_before_executing_the_start_command() {
     fs::create_dir(&workspace).unwrap();
     fs::write(
         workspace.join("chappai.yaml"),
-        "version: 2\nproject:\n  name: demo\nservices:\n  api: {}\nenvironment:\n  values:\n    API_PORT: ${services.api.port}\ncommands:\n  start: test -f .env && printf started > started.txt\n",
+        "project:\n  name: demo\nservices:\n  api: {}\nenvironment:\n  values:\n    API_PORT: ${services.api.port}\ncommands:\n  start: test -f .env && printf started > started.txt\n",
     )
     .unwrap();
 
@@ -101,11 +101,7 @@ fn up_without_a_start_command_has_no_provisioning_side_effects() {
     let data = temporary.path().join("data");
     let config = temporary.path().join("config");
     fs::create_dir(&workspace).unwrap();
-    fs::write(
-        workspace.join("chappai.yaml"),
-        "version: 2\nservices:\n  api: {}\n",
-    )
-    .unwrap();
+    fs::write(workspace.join("chappai.yaml"), "services:\n  api: {}\n").unwrap();
 
     cargo_bin_cmd!("chappai")
         .args(["--data-dir", data.to_str().unwrap()])

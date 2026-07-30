@@ -74,8 +74,6 @@ Do not start Caddy with bare `caddy run`. Without a Caddyfile or `--config`, tha
 Add `chappai.yaml` at the root of your project:
 
 ```yaml
-version: 2
-
 services:
   web:
     expose: true
@@ -153,10 +151,6 @@ They can also be supplied while provisioning:
 ```sh
 chappai workspace provision --project myapp --name local-demo
 ```
-
-### Upgrading version 1 configuration
-
-Configuration version 2 introduced the `.env` merge workflow and `chappai up`. Move per-service `env` entries into `environment.values`, replace `env_file` with `environment.output`, and replace `chappai command start` with `chappai up`. Remove `commands.stop` and any other named commands because only `commands.start` is supported. Automatic `CHAPPAI_<SERVICE>_*` variables are no longer generated; add any values you still need explicitly under `environment.values`. Version 1 files are rejected with an explicit unsupported-version error.
 
 ## Glossary
 

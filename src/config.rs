@@ -80,7 +80,6 @@ pub struct PortRangeConfig {
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ProjectConfig {
-    pub version: u32,
     #[serde(default)]
     pub project: NameConfig,
     #[serde(default)]
@@ -132,18 +131,6 @@ impl ProjectConfig {
     pub fn load(path: &Path) -> Result<Self> {
         let contents =
             std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))?;
-        #[derive(Deserialize)]
-        struct Version {
-            version: u32,
-        }
-        let version: Version =
-            serde_yaml::from_str(&contents).with_context(|| format!("parse {}", path.display()))?;
-        if version.version != 2 {
-            bail!(
-                "unsupported project configuration version {}",
-                version.version
-            );
-        }
         let config: Self =
             serde_yaml::from_str(&contents).with_context(|| format!("parse {}", path.display()))?;
         if config.services.is_empty() {
@@ -215,7 +202,7 @@ mod tests {
     #[test]
     fn project_environment_defaults_to_dotenv_files() {
         let config: ProjectConfig = serde_yaml::from_str(
-            "version: 2\nservices:\n  api: {}\nenvironment:\n  values:\n    API_PORT: ${services.api.port}\n",
+            "services:\n  api: {}\nenvironment:\n  values:\n    API_PORT: ${services.api.port}\n",
         )
         .unwrap();
         assert_eq!(config.environment.output, Path::new(".env"));
@@ -230,32 +217,24 @@ mod tests {
     fn obsolete_service_env_and_stop_commands_are_rejected() {
         assert!(
             serde_yaml::from_str::<ProjectConfig>(
-                "version: 2\nservices:\n  api:\n    env:\n      PORT: 3000\n"
+                "services:\n  api:\n    env:\n      PORT: 3000\n"
             )
             .is_err()
         );
         assert!(
             serde_yaml::from_str::<ProjectConfig>(
-                "version: 2\nservices:\n  api: {}\ncommands:\n  stop: ./bin/stop\n"
+                "services:\n  api: {}\ncommands:\n  stop: ./bin/stop\n"
             )
             .is_err()
         );
     }
 
     #[test]
-    fn old_project_config_reports_its_unsupported_version_first() {
+    fn project_config_rejects_a_version_field() {
         let temporary = tempfile::tempdir().unwrap();
         let path = temporary.path().join("chappai.yaml");
-        std::fs::write(
-            &path,
-            "version: 1\nservices:\n  api:\n    env:\n      PORT: 3000\n",
-        )
-        .unwrap();
+        std::fs::write(&path, "version: 2\nservices:\n  api: {}\n").unwrap();
         let error = ProjectConfig::load(&path).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unsupported project configuration version 1")
-        );
+        assert!(format!("{error:#}").contains("unknown field `version`"));
     }
 }

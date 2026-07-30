@@ -426,7 +426,7 @@ mod tests {
     fn normalized_equivalent_input_and_output_paths_are_rejected() {
         let temporary = tempfile::tempdir().unwrap();
         let config: ProjectConfig = serde_yaml::from_str(
-            "version: 2\nservices:\n  api: {}\nenvironment:\n  output: .env\n  input: ./.env\n",
+            "services:\n  api: {}\nenvironment:\n  output: .env\n  input: ./.env\n",
         )
         .unwrap();
         assert!(destination(temporary.path(), &config).is_err());
@@ -487,8 +487,7 @@ mod tests {
         let workspace = temporary.path();
         std::fs::write(workspace.join(".env.local"), "SECRET=keep\n").unwrap();
         symlink(".env.local", workspace.join(".env")).unwrap();
-        let config: ProjectConfig =
-            serde_yaml::from_str("version: 2\nservices:\n  api: {}\n").unwrap();
+        let config: ProjectConfig = serde_yaml::from_str("services:\n  api: {}\n").unwrap();
         assert!(destination(workspace, &config).is_err());
         assert_eq!(
             std::fs::read_to_string(workspace.join(".env.local")).unwrap(),

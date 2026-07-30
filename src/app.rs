@@ -904,8 +904,7 @@ mod tests {
         fs::create_dir(&workspace).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            r#"version: 2
-project:
+            r#"project:
   name: myapp
 workspace:
   name: fix-auth
@@ -998,7 +997,7 @@ environment:
             fs::write(
                 path.join("chappai.yaml"),
                 format!(
-                    "version: 2\nproject:\n  name: {project}\nworkspace:\n  name: {workspace}\nservices:\n  web:\n    expose: true\n"
+                    "project:\n  name: {project}\nworkspace:\n  name: {workspace}\nservices:\n  web:\n    expose: true\n"
                 ),
             )
             .unwrap();
@@ -1022,7 +1021,7 @@ environment:
         fs::create_dir(&workspace).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            "version: 2\nservices:\n  web:\n    expose: true\n",
+            "services:\n  web:\n    expose: true\n",
         )
         .unwrap();
         app.provision(ProvisionOptions {
@@ -1058,7 +1057,7 @@ environment:
         fs::create_dir(&workspace).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            "version: 2\nservices:\n  web: {}\nenvironment:\n  values:\n    BAD: ${services.missing.port}\n",
+            "services:\n  web: {}\nenvironment:\n  values:\n    BAD: ${services.missing.port}\n",
         )
         .unwrap();
 
@@ -1085,7 +1084,7 @@ environment:
         fs::create_dir(&workspace).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            "version: 2\nservices:\n  worker: {}\nenvironment:\n  values:\n    WORKER_HOST: ${services.worker.host}\n",
+            "services:\n  worker: {}\nenvironment:\n  values:\n    WORKER_HOST: ${services.worker.host}\n",
         )
         .unwrap();
 
@@ -1124,7 +1123,7 @@ environment:
         fs::create_dir(&workspace).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            "version: 2\nservices:\n  web:\n    expose: true\n",
+            "services:\n  web:\n    expose: true\n",
         )
         .unwrap();
         app.provision(ProvisionOptions {
@@ -1186,7 +1185,7 @@ environment:
         symlink(&outside, workspace.join("linked")).unwrap();
         fs::write(
             workspace.join("chappai.yaml"),
-            "version: 2\nenvironment:\n  output: linked/dev.env\nservices:\n  web: {}\n",
+            "environment:\n  output: linked/dev.env\nservices:\n  web: {}\n",
         )
         .unwrap();
 
@@ -1208,11 +1207,7 @@ environment:
         let app = app(&temporary);
         let workspace = temporary.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
-        fs::write(
-            workspace.join("chappai.yaml"),
-            "version: 2\nservices:\n  web: {}\n",
-        )
-        .unwrap();
+        fs::write(workspace.join("chappai.yaml"), "services:\n  web: {}\n").unwrap();
         app.provision(ProvisionOptions {
             path: workspace.clone(),
             project_name: Some("demo".into()),
