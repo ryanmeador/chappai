@@ -10,5 +10,6 @@ pub mod paths;
 pub mod platform;
 pub mod ports;
 pub mod registry;
+pub mod skill;
 pub mod status;
 pub mod url_parse;

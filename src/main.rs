@@ -3,6 +3,7 @@ use chappai::app::{App, ProvisionOptions, SharedServiceOptions};
 use chappai::caddy::SyncOptions;
 use chappai::dashboard::DashboardOptions;
 use chappai::paths::AppPaths;
+use chappai::skill::{self, InstallResult};
 use chappai::url_parse::ParsedUrl;
 use clap::{Args, Parser, Subcommand};
 use std::path::PathBuf;
@@ -61,6 +62,10 @@ enum Command {
         #[arg(long, default_value = ".")]
         path: PathBuf,
     },
+    Skill {
+        #[command(subcommand)]
+        command: SkillCommand,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -89,6 +94,17 @@ struct ProvisionArgs {
 #[derive(Debug, Subcommand)]
 enum CaddyCommand {
     Sync(CaddyArgs),
+}
+
+#[derive(Debug, Subcommand)]
+enum SkillCommand {
+    Install {
+        /// Directory containing installed agent skills.
+        #[arg(long)]
+        path: Option<PathBuf>,
+        #[arg(long)]
+        force: bool,
+    },
 }
 
 #[derive(Debug, Args, Default)]
@@ -143,7 +159,7 @@ fn run() -> Result<()> {
     if let Some(config_dir) = cli.config_dir {
         paths.config_dir = config_dir;
     }
-    let app = App::new(paths);
+    let app = App::new(paths.clone());
 
     match cli.command {
         Command::Up(arguments) => {
@@ -294,6 +310,16 @@ fn run() -> Result<()> {
             let env_path = app.regenerate_env(&path)?;
             println!("{}", env_path.display());
         }
+        Command::Skill { command } => match command {
+            SkillCommand::Install { path, force } => {
+                match skill::install(&paths, path.as_deref(), force)? {
+                    InstallResult::Installed(path) => println!("installed {}", path.display()),
+                    InstallResult::Updated(path) => println!("updated {}", path.display()),
+                    InstallResult::Current(path) => println!("already current {}", path.display()),
+                }
+                println!("restart OpenCode to load the skill");
+            }
+        },
     }
     Ok(())
 }

@@ -25,6 +25,14 @@ Build from this checkout:
 cargo install --path .
 ```
 
+Install the Chappai setup skill globally after installing the CLI:
+
+```sh
+chappai skill install
+```
+
+This installs `chappai-setup` in `~/.agents/skills`, which OpenCode loads automatically and other Agent Skills-compatible tools may also discover. Restart OpenCode after installation. The installer preserves a locally modified skill; use `chappai skill install --force` only when you intend to replace local changes. Use `--path DIR` to install into a different agent skill directory.
+
 ## Set Up Caddy
 
 Chappai adds hostname routes to a running Caddy HTTP server through Caddy's Admin API. Caddy therefore needs one initial server that establishes where to receive HTTP traffic. For the standard setup, its entire Caddyfile can be:
@@ -174,6 +182,7 @@ chappai caddy sync
 chappai env [--path PATH]
 chappai open SERVICE [--print]
 chappai dashboard [--port PORT] [--no-open] [--no-caddy]
+chappai skill install [--path DIR] [--force]
 ```
 
 Shared services are persistent and do not belong to a workspace:

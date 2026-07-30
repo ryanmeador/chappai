@@ -115,3 +115,46 @@ fn up_without_a_start_command_has_no_provisioning_side_effects() {
     assert!(!workspace.join(".env").exists());
     assert!(!data.join("registry.json").exists());
 }
+
+#[test]
+fn installs_a_skill_without_overwriting_user_changes() {
+    let temporary = tempfile::tempdir().unwrap();
+    let data = temporary.path().join("data");
+    let config = temporary.path().join("config");
+    let skills = temporary.path().join("skills");
+    let skill = skills.join("chappai-setup/SKILL.md");
+
+    cargo_bin_cmd!("chappai")
+        .args(["--data-dir", data.to_str().unwrap()])
+        .args(["--config-dir", config.to_str().unwrap()])
+        .args(["skill", "install", "--path"])
+        .arg(&skills)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("installed"))
+        .stdout(predicate::str::contains("restart OpenCode"));
+
+    fs::write(&skill, "user change\n").unwrap();
+    cargo_bin_cmd!("chappai")
+        .args(["--data-dir", data.to_str().unwrap()])
+        .args(["--config-dir", config.to_str().unwrap()])
+        .args(["skill", "install", "--path"])
+        .arg(&skills)
+        .assert()
+        .failure()
+        .stderr(predicate::str::contains("was modified"));
+
+    cargo_bin_cmd!("chappai")
+        .args(["--data-dir", data.to_str().unwrap()])
+        .args(["--config-dir", config.to_str().unwrap()])
+        .args(["skill", "install", "--force", "--path"])
+        .arg(&skills)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("updated"));
+    assert!(
+        fs::read_to_string(skill)
+            .unwrap()
+            .contains("# Chappai Setup")
+    );
+}

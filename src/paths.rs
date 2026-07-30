@@ -42,4 +42,8 @@ impl AppPaths {
     pub fn global_config(&self) -> PathBuf {
         self.config_dir.join("config.yaml")
     }
+
+    pub fn skill_installations(&self) -> PathBuf {
+        self.data_dir.join("skill-installations.json")
+    }
 }
