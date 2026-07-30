@@ -14,6 +14,26 @@ pub fn port_test_guard() -> std::sync::MutexGuard<'static, ()> {
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
+#[cfg(test)]
+pub fn available_test_port_base(offsets: &[u16]) -> u16 {
+    for base in 20_000u16..=39_000 {
+        let listeners: Vec<_> = offsets
+            .iter()
+            .map(|offset| {
+                TcpListener::bind(SocketAddr::new(
+                    IpAddr::V4(Ipv4Addr::LOCALHOST),
+                    base + offset,
+                ))
+            })
+            .collect::<std::io::Result<_>>()
+            .unwrap_or_default();
+        if listeners.len() == offsets.len() {
+            return base;
+        }
+    }
+    panic!("could not find an available test port block");
+}
+
 pub fn next_project_slot(registry: &Registry) -> Option<u16> {
     let layout = &registry.settings.ports;
     let capacity = ((layout.primary_end as u32 - layout.base as u32) / layout.project_stride as u32
@@ -106,6 +126,9 @@ mod tests {
     fn allocates_project_and_worktree_blocks() {
         let _guard = port_test_guard();
         let mut registry = Registry::default();
+        let base = available_test_port_base(&[0]);
+        registry.settings.ports.base = base;
+        registry.settings.ports.primary_end = base + 999;
         let now = Utc::now();
         let project_id = Uuid::new_v4();
         registry.projects.push(Project {
@@ -132,7 +155,7 @@ mod tests {
         assert_eq!(next_workspace_slot(&registry, project_id), Some(1));
         assert_eq!(
             allocate_workspace_service(&registry, Some(0), Some(0), "one/a/web").unwrap(),
-            (3000, true)
+            (base, true)
         );
     }
 

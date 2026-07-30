@@ -896,10 +896,22 @@ mod tests {
         })
     }
 
+    fn app_with_port_base(temporary: &tempfile::TempDir, base: u16) -> App {
+        let config_dir = temporary.path().join("config");
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(
+            config_dir.join("config.yaml"),
+            format!("ports:\n  base: {base}\n  primary_end: {}\n", base + 999),
+        )
+        .unwrap();
+        app(temporary)
+    }
+
     #[test]
     fn provisions_a_non_git_workspace_and_renders_cross_service_env() {
         let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();
+        let base = crate::ports::available_test_port_base(&[0, 1, 2]);
         let workspace = temporary.path().join("workspace");
         fs::create_dir(&workspace).unwrap();
         fs::write(
@@ -928,7 +940,7 @@ environment:
         )
         .unwrap();
 
-        let result = app(&temporary)
+        let result = app_with_port_base(&temporary, base)
             .provision(ProvisionOptions {
                 path: workspace.clone(),
                 project_name: None,
@@ -936,8 +948,8 @@ environment:
             })
             .unwrap();
 
-        assert_eq!(result.services[0].port, 3000);
-        assert_eq!(result.services[1].port, 3001);
+        assert_eq!(result.services[0].port, base);
+        assert_eq!(result.services[1].port, base + 1);
         assert_eq!(
             result.services[0].aliases[0].hostname,
             "api.fix-auth.myapp.localhost"
@@ -946,11 +958,11 @@ environment:
         assert!(contents.contains("# local settings\nSECRET=keep\n"));
         assert!(contents.contains("API_ORIGIN=http://api.fix-auth.myapp.localhost"));
         assert!(contents.contains("WORKER_BIND=127.0.0.1"));
-        assert!(contents.contains("WORKER_TARGET=127.0.0.1:3002"));
+        assert!(contents.contains(&format!("WORKER_TARGET=127.0.0.1:{}", base + 2)));
         assert!(!contents.contains("CHAPPAI_"));
 
         fs::write(workspace.join(".env.input"), "SECRET=changed\n").unwrap();
-        app(&temporary)
+        app_with_port_base(&temporary, base)
             .provision(ProvisionOptions {
                 path: workspace.clone(),
                 project_name: None,
@@ -984,11 +996,12 @@ environment:
     fn groups_workspace_blocks_within_stable_project_blocks() {
         let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();
-        let app = app(&temporary);
+        let base = crate::ports::available_test_port_base(&[0, 10, 100]);
+        let app = app_with_port_base(&temporary, base);
         let cases = [
-            ("one-a", "one", "a", 3000),
-            ("one-b", "one", "b", 3010),
-            ("two-a", "two", "a", 3100),
+            ("one-a", "one", "a", base),
+            ("one-b", "one", "b", base + 10),
+            ("two-a", "two", "a", base + 100),
         ];
 
         for (directory, project, workspace, expected_port) in cases {
