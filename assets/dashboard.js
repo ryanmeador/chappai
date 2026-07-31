@@ -53,6 +53,16 @@ function serviceCard(service) {
   const url = card.querySelector('.url');
   url.textContent = service.url || 'No route';
   if (service.url) url.href = service.url;
+  const aliases = card.querySelector('.aliases');
+  for (const alias of service.aliases.slice(1)) {
+    const link = document.createElement('a');
+    link.href = alias;
+    link.target = '_blank';
+    link.rel = 'noreferrer';
+    link.textContent = alias;
+    aliases.append(link);
+  }
+  if (!aliases.childElementCount) aliases.remove();
   card.querySelector('.target').textContent = service.target;
   const open = card.querySelector('.open');
   if (service.url) {

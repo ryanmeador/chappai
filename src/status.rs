@@ -31,6 +31,7 @@ pub struct ServiceStatus {
     pub name: String,
     pub target: String,
     pub url: Option<String>,
+    pub aliases: Vec<String>,
     pub state: ServiceState,
 }
 
@@ -65,13 +66,17 @@ pub fn inspect(registry: &Registry) -> StatusReport {
     let services = registry
         .services
         .iter()
-        .map(|service| ServiceStatus {
-            id: service.id,
-            workspace_id: service.workspace_id,
-            name: service.name.clone(),
-            target: format!("{}:{}", service.target_host, service.port),
-            url: service_url(registry, service),
-            state: health(service),
+        .map(|service| {
+            let aliases = service_urls(registry, service);
+            ServiceStatus {
+                id: service.id,
+                workspace_id: service.workspace_id,
+                name: service.name.clone(),
+                target: format!("{}:{}", service.target_host, service.port),
+                url: aliases.first().cloned(),
+                aliases,
+                state: health(service),
+            }
         })
         .collect();
     StatusReport {
@@ -93,16 +98,24 @@ pub fn workspace_is_stale(workspace: &Workspace) -> bool {
 }
 
 pub fn service_url(registry: &Registry, service: &Service) -> Option<String> {
-    service.aliases.first().map(|alias| {
-        registry
-            .settings
-            .caddy
-            .public_origin
-            .as_deref()
-            .or(registry.settings.caddy.resolved_origin.as_deref())
-            .unwrap_or("http://{host}")
-            .replace("{host}", &alias.hostname)
-    })
+    service_urls(registry, service).into_iter().next()
+}
+
+fn service_urls(registry: &Registry, service: &Service) -> Vec<String> {
+    service
+        .aliases
+        .iter()
+        .map(|alias| {
+            registry
+                .settings
+                .caddy
+                .public_origin
+                .as_deref()
+                .or(registry.settings.caddy.resolved_origin.as_deref())
+                .unwrap_or("http://{host}")
+                .replace("{host}", &alias.hostname)
+        })
+        .collect()
 }
 
 fn health(service: &Service) -> ServiceState {
@@ -178,6 +191,33 @@ mod tests {
         assert_eq!(
             service_url(&registry, &service).as_deref(),
             Some("https://api.localhost:8443")
+        );
+    }
+
+    #[test]
+    fn includes_all_aliases_in_status() {
+        let mut registry = Registry::default();
+        let mut service = service_for_url();
+        service.aliases = vec![
+            crate::model::Alias {
+                hostname: "api.localhost".into(),
+                local_only: true,
+            },
+            crate::model::Alias {
+                hostname: "api.example.test".into(),
+                local_only: false,
+            },
+        ];
+        registry.services.push(service);
+
+        let status = inspect(&registry);
+        assert_eq!(
+            status.services[0].url.as_deref(),
+            Some("http://api.localhost")
+        );
+        assert_eq!(
+            status.services[0].aliases,
+            ["http://api.localhost", "http://api.example.test"]
         );
     }
 

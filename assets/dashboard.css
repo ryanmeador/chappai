@@ -38,6 +38,9 @@ button.danger:hover { border-color: var(--red); color: var(--red); }
 .state.down { color: var(--red); background: var(--red); }
 .service h3 { margin: 0 0 5px; font-size: 14px; }
 .url { display: block; color: var(--green); font-size: 12px; overflow-wrap: anywhere; }
+.aliases { display: grid; gap: 3px; margin-top: 4px; }
+.aliases a { color: var(--muted); font-size: 11px; overflow-wrap: anywhere; }
+.aliases a:hover { color: var(--green); }
 .target { color: var(--muted); font-size: 11px; }
 .actions { display: flex; gap: 7px; }
 
