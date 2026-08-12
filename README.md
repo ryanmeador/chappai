@@ -19,7 +19,11 @@ Chappai manages the network identity and configuration of your services, not the
 
 ## Install
 
-Build from this checkout:
+```sh
+cargo install chappai
+```
+
+To install a development build from a checkout:
 
 ```sh
 cargo install --path .
@@ -32,6 +36,13 @@ chappai skill install
 ```
 
 This installs `chappai-setup` in `~/.agents/skills`, which OpenCode loads automatically and other Agent Skills-compatible tools may also discover. Restart OpenCode after installation. The installer preserves a locally modified skill; use `chappai skill install --force` only when you intend to replace local changes. Use `--path DIR` to install into a different agent skill directory.
+
+To update a crates.io installation, rerun `cargo install chappai`. To remove it,
+run `cargo uninstall chappai`; remove the installed skill separately if wanted:
+
+```sh
+rm -rf ~/.agents/skills/chappai-setup
+```
 
 ## Set Up Caddy
 
