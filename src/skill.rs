@@ -45,6 +45,7 @@ pub fn install(paths: &AppPaths, directory: Option<&Path>, force: bool) -> Resul
     let directory = fs::canonicalize(&directory)
         .with_context(|| format!("resolve skill directory {}", directory.display()))?;
     let path = directory.join(SKILL_NAME).join("SKILL.md");
+    reject_symlink(&path)?;
     let bundled_hash = hash(SKILL.as_bytes());
     let mut installations = load_installations(&paths.skill_installations())?;
 
@@ -116,7 +117,27 @@ fn write_skill(path: &Path) -> Result<()> {
         .parent()
         .context("skill path has no parent directory")?;
     fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    fs::write(path, SKILL).with_context(|| format!("write {}", path.display()))
+    reject_symlink(path)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)
+        .with_context(|| format!("create temporary skill in {}", parent.display()))?;
+    temporary
+        .write_all(SKILL.as_bytes())
+        .with_context(|| format!("write {}", path.display()))?;
+    temporary
+        .persist(path)
+        .map_err(|error| error.error)
+        .with_context(|| format!("replace {}", path.display()))?;
+    Ok(())
+}
+
+fn reject_symlink(path: &Path) -> Result<()> {
+    if path
+        .symlink_metadata()
+        .is_ok_and(|metadata| metadata.file_type().is_symlink())
+    {
+        bail!("skill file cannot be a symbolic link: {}", path.display());
+    }
+    Ok(())
 }
 
 fn write_installations(path: &Path, installations: &Installations) -> Result<()> {
@@ -207,5 +228,23 @@ mod tests {
 
         assert!(install(&paths, Some(&directory), false).is_err());
         assert_eq!(fs::read_to_string(skill_path).unwrap(), "another skill\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn install_does_not_follow_a_skill_symlink() {
+        use std::os::unix::fs::symlink;
+
+        let temporary = tempfile::tempdir().unwrap();
+        let paths = paths(&temporary);
+        let directory = temporary.path().join("skills");
+        let skill_path = directory.join(SKILL_NAME).join("SKILL.md");
+        let target = temporary.path().join("target");
+        fs::create_dir_all(skill_path.parent().unwrap()).unwrap();
+        fs::write(&target, "keep\n").unwrap();
+        symlink(&target, &skill_path).unwrap();
+
+        assert!(install(&paths, Some(&directory), true).is_err());
+        assert_eq!(fs::read_to_string(target).unwrap(), "keep\n");
     }
 }

@@ -13,3 +13,4 @@ Until 1.0, minor releases may include breaking changes.
 - Managed workspace environment files, shared services, status checks, and a
   loopback dashboard.
 - Global Agent Skills-compatible `chappai-setup` installer.
+- Credential-safe Git remote metadata and symlink-safe skill installation.

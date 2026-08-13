@@ -69,6 +69,14 @@ pub fn sanitize_remote(remote: &str) -> String {
         .trim_end_matches(".git")
         .to_owned();
     }
+    // Git accepts arbitrary remote strings. Never persist userinfo from an
+    // unrecognized form even when it cannot be normalized as a URL.
+    if let Some((_, remote)) = remote.rsplit_once('@') {
+        return remote
+            .trim_end_matches('/')
+            .trim_end_matches(".git")
+            .to_owned();
+    }
     remote
         .trim_end_matches('/')
         .trim_end_matches(".git")
@@ -120,6 +128,10 @@ mod tests {
         assert_eq!(
             sanitize_remote("https://user:token@GitHub.com/Acme/app.git?credential=bad"),
             "https://github.com/Acme/app"
+        );
+        assert_eq!(
+            sanitize_remote("https:user:token@example.com/acme/app.git"),
+            "example.com/acme/app"
         );
         assert_eq!(
             canonical_remote("https://user:token@GitHub.com/Acme/app.git").unwrap(),
