@@ -5,7 +5,7 @@ description: Configure Chappai when a user asks to add, create, update, or troub
 
 # Chappai Setup
 
-Use this skill only for configuring Chappai in an application. Chappai assigns stable local ports and hostnames to services in a workspace and manages their Caddy routes. It does not start or supervise services except when `chappai up` runs the project's configured start command.
+Use this skill only for configuring Chappai in an application. Chappai assigns stable local ports and hostnames to services in a workspace and manages their Caddy routes. It is not a process supervisor or deployment tool. `chappai up` is only a convenience command: it provisions, then replaces itself with the project's configured start command. It does not retain a process to supervise services. Continue using the project's own scripts or process manager to stop, restart, deploy, or otherwise manage services.
 
 ## Inspect First
 
@@ -76,7 +76,7 @@ After writing the configuration, run:
 chappai workspace provision
 ```
 
-This validates the configuration, assigns ports, and updates the managed environment values without starting application processes. Use `chappai up` only when the user asks to start the project; it provisions first, then replaces itself with `commands.start`.
+This validates the configuration, assigns ports, and updates the managed environment values without starting application processes. Use `chappai up` only when the user asks to start the project; it provisions first, then replaces itself with `commands.start`. Never use `up`, `workspace provision`, or `workspace release` to stop, restart, or deploy services: `workspace release` only unregisters the workspace and removes its routes.
 
 If Caddy is unavailable, provisioning still succeeds with a warning. Do not install, start, restart, or modify Caddy without the user's approval because this can require elevated privileges and affects other local projects. When Caddy is ready, run `chappai caddy sync`.
 

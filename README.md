@@ -130,7 +130,7 @@ web.feat-live-search.myapp.localhost
 api.feat-live-search.myapp.localhost
 ```
 
-`up` provisions the workspace, updates `.env`, syncs its Caddy routes, and then replaces Chappai with `commands.start`. The start script remains responsible for loading `.env` in the way the project expects.
+`up` is a convenience command, not a supervisor. It provisions the workspace, updates `.env`, syncs its Caddy routes, and then replaces Chappai with `commands.start`. The start script remains responsible for loading `.env` in the way the project expects. Chappai does not retain a process to supervise services, and `up`, `workspace provision`, and `workspace release` do not stop or restart them. Continue using the project's own scripts or process manager for stopping, restarting, deploying, and other service lifecycle operations.
 
 If Caddy is temporarily unavailable, startup continues with a warning. Routes can be synced after Caddy is running:
 
@@ -143,6 +143,8 @@ To prepare a workspace without starting it, use the lower-level command:
 ```sh
 chappai workspace provision
 ```
+
+`workspace release` only removes Chappai's workspace registration and Caddy routes. It does not stop the workspace's processes.
 
 ### 3. Inspect or open services
 

@@ -21,6 +21,7 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Convenience command: provision, then replace Chappai with commands.start. Chappai is not a supervisor; use your own scripts to manage services.
     Up(ProvisionArgs),
     Workspace {
         #[command(subcommand)]
@@ -70,7 +71,9 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum WorkspaceCommand {
+    /// Assign ports, update the managed environment, and sync routes. Chappai is not a supervisor and does not manage service processes.
     Provision(ProvisionArgs),
+    /// Remove a workspace registration and routes. Chappai is not a supervisor and does not manage service processes.
     Release {
         #[arg(long, default_value = ".")]
         path: PathBuf,
