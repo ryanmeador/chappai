@@ -1,10 +1,13 @@
 [package]
 name = "chappai"
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 description = "Local service registry and Caddy routing manager"
 license = "MIT"
+repository = "https://github.com/ryanmeador/chappai"
+homepage = "https://github.com/ryanmeador/chappai"
+documentation = "https://docs.rs/chappai"
 keywords = ["caddy", "development", "localhost", "worktree"]
 categories = ["command-line-utilities", "development-tools"]
 

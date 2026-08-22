@@ -185,6 +185,7 @@ chappai workspace provision --project myapp --name local-demo
 ```text
 chappai up [--path PATH] [--project NAME] [--name NAME] [--no-caddy]
 chappai workspace provision [--path PATH] [--project NAME] [--name NAME] [--no-caddy]
+chappai workspace info [--path PATH] [--json]
 chappai workspace release [--path PATH]
 chappai service add NAME [--port PORT] [--host HOST]
 chappai service remove NAME
@@ -197,6 +198,8 @@ chappai open SERVICE [--print]
 chappai dashboard [--port PORT] [--no-open] [--no-caddy]
 chappai skill install [--path DIR] [--force]
 ```
+
+`workspace info` reports the current workspace's project, service ports, target hosts, routed hosts, and URLs without reading or printing `.env`. Use `--json` for coding-agent integrations.
 
 Shared services are persistent and do not belong to a workspace:
 

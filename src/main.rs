@@ -71,6 +71,13 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum WorkspaceCommand {
+    /// Show non-secret service metadata for the current workspace.
+    Info {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
+        #[arg(long)]
+        json: bool,
+    },
     /// Assign ports, update the managed environment, and sync routes. Chappai is not a supervisor and does not manage service processes.
     Provision(ProvisionArgs),
     /// Remove a workspace registration and routes. Chappai is not a supervisor and does not manage service processes.
@@ -171,6 +178,27 @@ fn run() -> Result<()> {
             start.exec()?;
         }
         Command::Workspace { command } => match command {
+            WorkspaceCommand::Info { path, json } => {
+                let info = app.workspace_info(&path)?;
+                if json {
+                    println!("{}", serde_json::to_string_pretty(&info)?);
+                } else {
+                    println!(
+                        "workspace\t{}.{}\t{}",
+                        info.workspace, info.project, info.path
+                    );
+                    for service in info.services {
+                        println!(
+                            "service\t{}\t{}\t{}\t{}\t{}",
+                            service.name,
+                            service.port,
+                            service.target,
+                            service.host.as_deref().unwrap_or("-"),
+                            service.url.as_deref().unwrap_or("-")
+                        );
+                    }
+                }
+            }
             WorkspaceCommand::Provision(arguments) => provision_and_print(&app, arguments)?,
             WorkspaceCommand::Release { path, no_caddy } => {
                 let count = app.release_workspace(&path)?;

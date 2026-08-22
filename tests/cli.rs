@@ -41,6 +41,16 @@ fn provisions_and_lists_a_workspace() {
     cargo_bin_cmd!("chappai")
         .args(["--data-dir", data.to_str().unwrap()])
         .args(["--config-dir", config.to_str().unwrap()])
+        .args(["workspace", "info", "--json", "--path"])
+        .arg(&workspace)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"port\":"))
+        .stdout(predicate::str::contains("api.default.demo.localhost:8080"));
+
+    cargo_bin_cmd!("chappai")
+        .args(["--data-dir", data.to_str().unwrap()])
+        .args(["--config-dir", config.to_str().unwrap()])
         .args(["open", "api", "--print"])
         .assert()
         .success()

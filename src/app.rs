@@ -9,8 +9,10 @@ use crate::ports::{
 };
 use crate::registry::RegistryStore;
 use crate::status::{self, StatusReport};
+use crate::url_parse::ParsedUrl;
 use anyhow::{Context, Result, bail};
 use chrono::Utc;
+use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
 use std::fs::{File, OpenOptions};
@@ -53,6 +55,24 @@ pub struct SharedServiceOptions {
 pub struct StartCommand {
     root: PathBuf,
     command: String,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspaceInfo {
+    pub project: String,
+    pub workspace: String,
+    pub path: String,
+    pub services: Vec<WorkspaceServiceInfo>,
+}
+
+#[derive(Clone, Debug, Serialize)]
+pub struct WorkspaceServiceInfo {
+    pub name: String,
+    pub port: u16,
+    pub target_host: String,
+    pub target: String,
+    pub host: Option<String>,
+    pub url: Option<String>,
 }
 
 impl StartCommand {
@@ -231,6 +251,48 @@ impl App {
             .resolved_origin
             .as_deref());
         env_file::write(&root, &config, project, workspace, &services, origin)
+    }
+
+    pub fn workspace_info(&self, path: &Path) -> Result<WorkspaceInfo> {
+        let root = workspace_lookup_path(path)?;
+        let registry = self.store.read()?;
+        let workspace = registry
+            .workspaces
+            .iter()
+            .find(|workspace| workspace.path == root.to_string_lossy())
+            .context("workspace is not registered")?;
+        let project = registry
+            .projects
+            .iter()
+            .find(|project| project.id == workspace.project_id)
+            .context("workspace project is missing from registry")?;
+        let services = registry
+            .services
+            .iter()
+            .filter(|service| service.workspace_id == Some(workspace.id))
+            .map(|service| {
+                let url = status::service_url(&registry, service);
+                let host = url.as_deref().and_then(|url| {
+                    ParsedUrl::parse(url)
+                        .ok()
+                        .map(|url| url.canonical_authority())
+                });
+                WorkspaceServiceInfo {
+                    name: service.name.clone(),
+                    port: service.port,
+                    target_host: service.target_host.clone(),
+                    target: format!("{}:{}", service.target_host, service.port),
+                    host,
+                    url,
+                }
+            })
+            .collect();
+        Ok(WorkspaceInfo {
+            project: project.name.clone(),
+            workspace: workspace.name.clone(),
+            path: workspace.path.clone(),
+            services,
+        })
     }
 
     pub fn release_workspace(&self, path: &Path) -> Result<usize> {

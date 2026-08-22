@@ -15,6 +15,7 @@ Before editing, inspect the project root and its existing development setup:
 - Read existing `.env`, `.env.example`, or equivalent templates to determine which port and URL variables the application consumes. Do not expose secret values.
 - Identify a health endpoint only when the application already provides one. Otherwise omit `health` or use `type: tcp`.
 - Check whether `chappai` is installed with `chappai --version`.
+- After provisioning, use `chappai workspace info --json` to inspect service ports and URLs without reading `.env`.
 
 Ask a short question only when service boundaries, the start command, or which services should be reachable in a browser cannot be inferred from the project.
 
