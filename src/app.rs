@@ -1037,6 +1037,61 @@ environment:
     }
 
     #[test]
+    fn one_process_can_use_multiple_chappai_service_endpoints() {
+        let _guard = crate::ports::port_test_guard();
+        let temporary = tempfile::tempdir().unwrap();
+        let base = crate::ports::available_test_port_base(&[0, 1]);
+        let workspace = temporary.path().join("workspace");
+        fs::create_dir(&workspace).unwrap();
+        fs::write(
+            workspace.join("chappai.yaml"),
+            r#"project:
+  name: tracing
+services:
+  jaeger-otlp:
+    expose: false
+  jaeger-ui:
+    expose: true
+environment:
+  values:
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://${services.jaeger-otlp.target}
+    JAEGER_OTLP_HTTP_PORT: ${services.jaeger-otlp.port}
+    JAEGER_UI_PORT: ${services.jaeger-ui.port}
+"#,
+        )
+        .unwrap();
+
+        let result = app_with_port_base(&temporary, base)
+            .provision(ProvisionOptions {
+                path: workspace.clone(),
+                project_name: None,
+                workspace_name: None,
+            })
+            .unwrap();
+        let collector = result
+            .services
+            .iter()
+            .find(|service| service.name == "jaeger-otlp")
+            .unwrap();
+        let ui = result
+            .services
+            .iter()
+            .find(|service| service.name == "jaeger-ui")
+            .unwrap();
+        let contents = fs::read_to_string(workspace.join(".env")).unwrap();
+
+        assert!(collector.aliases.is_empty());
+        assert!(!ui.aliases.is_empty());
+        assert_ne!(collector.port, ui.port);
+        assert!(contents.contains(&format!(
+            "OTEL_EXPORTER_OTLP_ENDPOINT=http://127.0.0.1:{}",
+            collector.port
+        )));
+        assert!(contents.contains(&format!("JAEGER_OTLP_HTTP_PORT={}", collector.port)));
+        assert!(contents.contains(&format!("JAEGER_UI_PORT={}", ui.port)));
+    }
+
+    #[test]
     fn shared_service_does_not_belong_to_a_workspace() {
         let _guard = crate::ports::port_test_guard();
         let temporary = tempfile::tempdir().unwrap();

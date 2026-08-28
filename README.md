@@ -193,6 +193,7 @@ chappai list
 chappai status [--json]
 chappai cleanup [--yes]
 chappai caddy sync
+chappai reference
 chappai env [--path PATH]
 chappai open SERVICE [--print]
 chappai dashboard [--port PORT] [--no-open] [--no-caddy]
@@ -200,6 +201,8 @@ chappai skill install [--path DIR] [--force]
 ```
 
 `workspace info` reports the current workspace's project, service ports, target hosts, routed hosts, and URLs without reading or printing `.env`. Use `--json` for coding-agent integrations.
+
+`reference` prints the distributed `chappai.yaml` schema, environment substitutions, and routing rules. It is available without a project directory, a source checkout, or Caddy.
 
 Shared services are persistent and do not belong to a workspace:
 
@@ -296,6 +299,26 @@ ${project.name}         -> myapp
 ```
 
 `port`, `target_host`, and `target` exist for every service. `host` is the routed hostname and optional nonstandard Caddy port; using it for a service without a route is an error. The URL scheme remains explicit in your mapping, as in `http://${services.api.host}`.
+
+### Multiple Endpoints From One Process
+
+A service represents an HTTP-capable endpoint, not necessarily one process. When one process listens on multiple ports, declare one Chappai service for each endpoint and pass the assigned ports to the existing process launcher. For example, a Jaeger process can receive telemetry privately while exposing its UI:
+
+```yaml
+services:
+  jaeger-otlp:
+    expose: false
+  jaeger-ui:
+    expose: true
+
+environment:
+  values:
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://${services.jaeger-otlp.target}
+    JAEGER_OTLP_HTTP_PORT: ${services.jaeger-otlp.port}
+    JAEGER_UI_PORT: ${services.jaeger-ui.port}
+```
+
+`${services.jaeger-otlp.target}` resolves to a direct loopback target and does not need a route. Browser users can use `http://${services.jaeger-ui.host}`. To route the collector through Caddy instead, set `jaeger-otlp.expose: true` and use `http://${services.jaeger-otlp.host}`. Chappai allocates and communicates these endpoint identities; it does not start or supervise the process.
 
 Chappai reads `.env` when it exists. Otherwise, it starts from `.env.input` when available. It replaces or appends only keys listed under `environment.values`, preserving unrelated assignments, comments, and ordering. For the configuration above, it writes:
 

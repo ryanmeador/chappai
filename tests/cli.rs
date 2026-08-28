@@ -143,6 +143,11 @@ fn installs_a_skill_without_overwriting_user_changes() {
         .success()
         .stdout(predicate::str::contains("installed"))
         .stdout(predicate::str::contains("restart OpenCode"));
+    assert!(
+        fs::read_to_string(&skill)
+            .unwrap()
+            .contains("chappai reference")
+    );
 
     fs::write(&skill, "user change\n").unwrap();
     cargo_bin_cmd!("chappai")
@@ -167,4 +172,32 @@ fn installs_a_skill_without_overwriting_user_changes() {
             .unwrap()
             .contains("# Chappai Setup")
     );
+}
+
+#[test]
+fn reference_documents_routing_and_environment_rules() {
+    cargo_bin_cmd!("chappai")
+        .arg("reference")
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("${services.<name>.target}"))
+        .stdout(predicate::str::contains("requires expose: true"))
+        .stdout(predicate::str::contains("multiple ports"))
+        .stdout(predicate::str::contains(".env.input"));
+
+    cargo_bin_cmd!("chappai")
+        .args(["env", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Regenerate the configured managed environment output",
+        ));
+
+    cargo_bin_cmd!("chappai")
+        .args(["workspace", "info", "--help"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains(
+            "Show resolved non-secret ports, direct targets",
+        ));
 }

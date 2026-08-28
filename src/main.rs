@@ -59,6 +59,9 @@ enum Command {
         #[command(subcommand)]
         command: CaddyCommand,
     },
+    /// Print the chappai.yaml schema, substitutions, and service-routing rules.
+    Reference,
+    /// Regenerate the configured managed environment output for a provisioned workspace.
     Env {
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -71,7 +74,7 @@ enum Command {
 
 #[derive(Debug, Subcommand)]
 enum WorkspaceCommand {
-    /// Show non-secret service metadata for the current workspace.
+    /// Show resolved non-secret ports, direct targets, routed hosts, and URLs for a provisioned workspace.
     Info {
         #[arg(long, default_value = ".")]
         path: PathBuf,
@@ -337,6 +340,7 @@ fn run() -> Result<()> {
                 }
             }
         },
+        Command::Reference => print!("{REFERENCE}"),
         Command::Env { path } => {
             let env_path = app.regenerate_env(&path)?;
             println!("{}", env_path.display());
@@ -354,6 +358,61 @@ fn run() -> Result<()> {
     }
     Ok(())
 }
+
+const REFERENCE: &str = r#"Chappai project configuration reference
+
+Chappai services are HTTP-capable process endpoints, not processes. One process
+that listens on multiple ports needs one service entry for each endpoint.
+Chappai allocates ports and routes; it does not start or supervise processes.
+
+Minimal configuration:
+
+services:
+  web:
+    expose: true
+  worker:
+    expose: false
+environment:
+  values:
+    WEB_PORT: ${services.web.port}
+    WORKER_TARGET: ${services.worker.target}
+
+Top-level fields: project.name, workspace.name, services, environment, and
+commands.start. Service fields: expose, target_host, port, hostname,
+remote_aliases, and health (type: http with path, or type: tcp).
+
+Substitutions:
+  ${services.<name>.port}        assigned listener port for every service
+  ${services.<name>.target_host} direct target host for every service
+  ${services.<name>.target}      direct host:port target for every service
+  ${services.<name>.host}        routed host and optional Caddy port; requires expose: true
+  ${workspace.name}              resolved workspace name
+  ${project.name}                resolved project name
+
+Use ${services.<name>.target} for private direct traffic, for example
+http://${services.collector.target}. Set expose: true and use
+http://${services.<name>.host} only when traffic should pass through Caddy.
+Using .host for an unexposed service is an error.
+
+Environment defaults: output is .env and input is .env.input. Chappai uses the
+input only to bootstrap a missing output, then updates only values declared in
+environment.values while preserving unrelated output entries. `chappai env`
+regenerates that output; it is not an inspection command. After provisioning,
+`chappai workspace info --json` reports resolved non-secret service metadata.
+
+Multi-endpoint example (one process, private collector and routed UI):
+
+services:
+  jaeger-otlp:
+    expose: false
+  jaeger-ui:
+    expose: true
+environment:
+  values:
+    OTEL_EXPORTER_OTLP_ENDPOINT: http://${services.jaeger-otlp.target}
+    JAEGER_OTLP_HTTP_PORT: ${services.jaeger-otlp.port}
+    JAEGER_UI_PORT: ${services.jaeger-ui.port}
+"#;
 
 fn provision_and_print(app: &App, arguments: ProvisionArgs) -> Result<()> {
     let no_caddy = arguments.no_caddy;

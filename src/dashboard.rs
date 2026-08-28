@@ -17,6 +17,7 @@ use uuid::Uuid;
 const HTML: &str = include_str!("../assets/dashboard.html");
 const CSS: &str = include_str!("../assets/dashboard.css");
 const JAVASCRIPT: &str = include_str!("../assets/dashboard.js");
+const FAVICON: &[u8] = include_bytes!("../assets/favicon.png");
 
 #[derive(Clone, Debug)]
 pub struct DashboardOptions {
@@ -212,6 +213,9 @@ fn handle_request(app: &App, request: Request, token: &str) -> Result<()> {
             "text/javascript; charset=utf-8",
             JAVASCRIPT.to_owned(),
         ),
+        (&Method::Get, "/assets/favicon.png") => {
+            respond_bytes(request, StatusCode(200), "image/png", FAVICON)
+        }
         (&Method::Get, "/api/status") => {
             let body = serde_json::to_string(&app.status()?)?;
             respond(request, StatusCode(200), "application/json", body)
@@ -373,6 +377,30 @@ fn respond(request: Request, status: StatusCode, content_type: &str, body: Strin
     Ok(())
 }
 
+fn respond_bytes(
+    request: Request,
+    status: StatusCode,
+    content_type: &str,
+    body: &[u8],
+) -> Result<()> {
+    let content_type = Header::from_bytes("Content-Type", content_type)
+        .map_err(|_| anyhow::anyhow!("invalid Content-Type header"))?;
+    let security = Header::from_bytes(
+        "Content-Security-Policy",
+        "default-src 'self'; connect-src 'self'; style-src 'self'",
+    )
+    .map_err(|_| anyhow::anyhow!("invalid security header"))?;
+    request
+        .respond(
+            Response::from_data(body.to_owned())
+                .with_status_code(status)
+                .with_header(content_type)
+                .with_header(security),
+        )
+        .context("send dashboard response")?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -383,8 +411,10 @@ mod tests {
     #[test]
     fn dashboard_assets_are_embedded() {
         assert!(HTML.contains("__CHAPPAI_TOKEN__"));
+        assert!(HTML.contains("/assets/favicon.png"));
         assert!(CSS.contains(":root"));
         assert!(JAVASCRIPT.contains("/api/status"));
+        assert!(!FAVICON.is_empty());
     }
 
     #[test]
