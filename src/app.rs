@@ -178,7 +178,8 @@ impl App {
                     .map(|context| &context.metadata.common_dir),
                 &candidate_project_key,
             );
-            let project = upsert_project(registry, &project_key, &project_name);
+            let project =
+                upsert_project(registry, &project_key, &project_name, has_explicit_project);
             let workspace = upsert_workspace(
                 registry,
                 &workspace_key,
@@ -628,15 +629,17 @@ fn workspace_lookup_path(path: &Path) -> Result<PathBuf> {
     }
 }
 
-fn upsert_project(registry: &mut Registry, key: &str, name: &str) -> Project {
+fn upsert_project(registry: &mut Registry, key: &str, name: &str, update_name: bool) -> Project {
     let now = Utc::now();
     if let Some(project) = registry
         .projects
         .iter_mut()
         .find(|project| project.key == key)
     {
-        project.name = name.to_owned();
-        project.updated_at = now;
+        if update_name && project.name != name {
+            project.name = name.to_owned();
+            project.updated_at = now;
+        }
         return project.clone();
     }
     let project = Project {
@@ -1140,6 +1143,95 @@ environment:
                 .unwrap();
             assert_eq!(result.services[0].port, expected_port);
         }
+    }
+
+    #[test]
+    fn provisioning_a_git_worktree_keeps_the_original_project_name_and_port_block() {
+        let _guard = crate::ports::port_test_guard();
+        let temporary = tempfile::tempdir().unwrap();
+        let base = crate::ports::available_test_port_base(&[0, 10]);
+        let app = app_with_port_base(&temporary, base);
+        let primary = temporary.path().join("hollow-sphere");
+        let secondary = temporary.path().join("hollow-sphere-2");
+        fs::create_dir(&primary).unwrap();
+        fs::write(
+            primary.join("chappai.yaml"),
+            "services:\n  web:\n    expose: true\n",
+        )
+        .unwrap();
+        assert!(
+            Command::new("git")
+                .args(["init", "--initial-branch", "main"])
+                .arg(&primary)
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args(["-C", primary.to_str().unwrap(), "add", "chappai.yaml"])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args([
+                    "-C",
+                    primary.to_str().unwrap(),
+                    "-c",
+                    "user.name=Test User",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "-m",
+                    "initial",
+                ])
+                .status()
+                .unwrap()
+                .success()
+        );
+        assert!(
+            Command::new("git")
+                .args([
+                    "-C",
+                    primary.to_str().unwrap(),
+                    "worktree",
+                    "add",
+                    "-b",
+                    "shield-effect"
+                ])
+                .arg(&secondary)
+                .status()
+                .unwrap()
+                .success()
+        );
+
+        let primary_result = app
+            .provision(ProvisionOptions {
+                path: primary,
+                project_name: None,
+                workspace_name: None,
+            })
+            .unwrap();
+        let secondary_result = app
+            .provision(ProvisionOptions {
+                path: secondary,
+                project_name: None,
+                workspace_name: None,
+            })
+            .unwrap();
+        let registry = app.store.read().unwrap();
+
+        assert_eq!(registry.projects.len(), 1);
+        assert_eq!(registry.projects[0].name, "hollow-sphere");
+        assert_eq!(registry.workspaces.len(), 2);
+        assert_eq!(primary_result.services[0].port, base);
+        assert_eq!(secondary_result.services[0].port, base + 10);
+        assert_eq!(
+            secondary_result.services[0].aliases[0].hostname,
+            "web.shield-effect.hollow-sphere.localhost"
+        );
     }
 
     #[test]

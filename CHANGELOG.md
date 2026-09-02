@@ -5,6 +5,11 @@ All notable changes to Chappai are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Until 1.0, minor releases may include breaking changes.
 
+## 0.3.1 - 2026-09-01
+
+- Fixed provisioning a secondary Git worktree so it retains the existing
+  project's name and port block.
+
 ## 0.3.0 - 2026-08-28
 
 - Added `chappai reference`, an installed CLI reference for project configuration,
