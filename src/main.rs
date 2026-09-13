@@ -361,21 +361,25 @@ fn run() -> Result<()> {
 
 const REFERENCE: &str = r#"Chappai project configuration reference
 
-Chappai services are HTTP-capable process endpoints, not processes. One process
-that listens on multiple ports needs one service entry for each endpoint.
-Chappai allocates ports and routes; it does not start or supervise processes.
+For collision-free parallel worktrees, every host port bound by every
+workspace-specific process must be managed by Chappai. This includes private,
+non-HTTP, and auxiliary listeners. Declare one service per listener and pass
+every assigned port to the process that binds it; an unmanaged default or
+hard-coded port can collide with another worktree. Chappai allocates ports and
+routes; it does not start or supervise processes. A process with multiple ports
+needs multiple service entries.
 
 Minimal configuration:
 
 services:
   web:
     expose: true
-  worker:
+  metrics:
     expose: false
 environment:
   values:
     WEB_PORT: ${services.web.port}
-    WORKER_TARGET: ${services.worker.target}
+    METRICS_PORT: ${services.metrics.port}
 
 Top-level fields: project.name, workspace.name, services, environment, and
 commands.start. Service fields: expose, target_host, port, hostname,
@@ -393,6 +397,9 @@ Use ${services.<name>.target} for private direct traffic, for example
 http://${services.collector.target}. Set expose: true and use
 http://${services.<name>.host} only when traffic should pass through Caddy.
 Using .host for an unexposed service is an error.
+expose: false still allocates and manages the listener port; it only disables
+Caddy routing. Ports used solely inside an isolated container network need no
+host allocation, but every published host port does.
 
 Environment defaults: output is .env and input is .env.input. Chappai uses the
 input only to bootstrap a missing output, then updates only values declared in

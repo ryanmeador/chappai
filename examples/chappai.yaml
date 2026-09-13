@@ -1,6 +1,7 @@
 project:
   name: myapp
 
+# Every host listener needs a service entry and must bind its assigned port.
 services:
   web:
     expose: true
@@ -11,7 +12,7 @@ services:
       type: http
       path: /health
 
-  worker:
+  metrics:
     expose: false
 
 environment:
@@ -19,6 +20,7 @@ environment:
     WEB_PORT: ${services.web.port}
     API_PORT: ${services.api.port}
     API_URL: http://${services.api.host}
+    METRICS_PORT: ${services.metrics.port}
 
 commands:
   start: ./bin/dev

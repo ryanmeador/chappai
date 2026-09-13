@@ -183,6 +183,8 @@ fn reference_documents_routing_and_environment_rules() {
         .stdout(predicate::str::contains("${services.<name>.target}"))
         .stdout(predicate::str::contains("requires expose: true"))
         .stdout(predicate::str::contains("multiple ports"))
+        .stdout(predicate::str::contains("every host port"))
+        .stdout(predicate::str::contains("hard-coded port"))
         .stdout(predicate::str::contains(".env.input"));
 
     cargo_bin_cmd!("chappai")

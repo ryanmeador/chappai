@@ -11,6 +11,8 @@ web.feat-live-search.myapp.localhost -> 127.0.0.1:3001
 
 Chappai manages the network identity and configuration of your services, not their processes. Keep starting them with whatever already fits your project: a package script, Docker Compose, Overmind, systemd, launchd, or a terminal command.
 
+For parallel worktrees to be collision-free, Chappai must manage every host port bound by every workspace-specific process in every project. This includes private and auxiliary listeners such as RPC, metrics, debugging, HMR, and telemetry ports, not only browser-facing HTTP servers. Declare one service per listener and pass its assigned port into the process that binds it. An undeclared or hard-coded host port remains outside Chappai's allocation and can collide with another worktree.
+
 ## Requirements
 
 - macOS or Linux
@@ -100,7 +102,7 @@ services:
   api:
     expose: true
 
-  worker:
+  metrics:
     expose: false
 
 environment:
@@ -108,12 +110,13 @@ environment:
     WEB_PORT: ${services.web.port}
     API_PORT: ${services.api.port}
     API_URL: http://${services.api.host}
+    METRICS_PORT: ${services.metrics.port}
 
 commands:
   start: ./bin/dev
 ```
 
-Services with `expose: true` receive a local hostname and Caddy route. Every service receives a port and can be referenced by `environment.values`.
+Every host listener used by the project must be declared as a service and configured to bind its Chappai-assigned port. Services with `expose: true` also receive a local hostname and Caddy route. `expose: false` still allocates and manages the port; it only keeps that listener off Caddy.
 
 ### 2. Provision and start a worktree
 
@@ -177,7 +180,7 @@ chappai workspace provision --project myapp --name local-demo
 
 - **Project:** a logical application such as `myapp`. A project owns one port block and can contain several workspaces.
 - **Workspace:** one independently runnable copy of a project. Usually this is a Git worktree named from its branch, such as `feat-live-search`; it can also be an ordinary directory with an explicit name.
-- **Service:** one HTTP-capable process endpoint within a workspace or shared globally, such as `api`, `web`, or `opencode`. A service has a target host and port, plus zero or more hostname aliases.
+- **Service:** one network listener within a workspace or shared globally, such as `api`, `metrics`, or `opencode`. A service has a target host and port, plus zero or more hostname aliases. A process with several listeners is represented by several services.
 - **Shared service:** a service not attached to a workspace, intended to outlive short-lived worktrees, such as a local OpenCode instance.
 
 ## Commands
@@ -235,6 +238,8 @@ project 1:      3100-3199
 ```
 
 Project, workspace, and service assignments are persisted. Existing services do not move when another registration is released. Overflow and occupied primary ports use the stable fallback range.
+
+Allocation can prevent worktree collisions only for ports Chappai knows about. Each project must declare every host port used by its workspace-specific processes, including listeners that are private, non-HTTP, or ancillary to the main application. The launcher must consume each assigned `${services.<name>.port}` value; merely declaring a service while the process continues to bind a default or hard-coded port does not provide isolation. Ports used only inside an isolated container network do not need host allocation, but every published host port does.
 
 Global configuration lives at `$XDG_CONFIG_HOME/chappai/config.yaml`, normally `~/.config/chappai/config.yaml` on Linux. On macOS it uses the platform Application Support directory.
 
@@ -300,9 +305,11 @@ ${project.name}         -> myapp
 
 `port`, `target_host`, and `target` exist for every service. `host` is the routed hostname and optional nonstandard Caddy port; using it for a service without a route is an error. The URL scheme remains explicit in your mapping, as in `http://${services.api.host}`.
 
+Prefer allocated ports. An explicit `port` is appropriate only when a listener cannot be configured, and that fixed port limits the project to one concurrently running worktree unless the surrounding runtime provides its own isolation.
+
 ### Multiple Endpoints From One Process
 
-A service represents an HTTP-capable endpoint, not necessarily one process. When one process listens on multiple ports, declare one Chappai service for each endpoint and pass the assigned ports to the existing process launcher. For example, a Jaeger process can receive telemetry privately while exposing its UI:
+A service represents one listener, not necessarily one process. When one process listens on multiple ports, declare one Chappai service for each listener and pass every assigned port to the existing process launcher. For example, a Jaeger process can receive telemetry privately while exposing its UI:
 
 ```yaml
 services:
