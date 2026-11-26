@@ -2,6 +2,7 @@ use anyhow::Result;
 use chappai::app::{App, ProvisionOptions, SharedServiceOptions};
 use chappai::caddy::SyncOptions;
 use chappai::dashboard::DashboardOptions;
+use chappai::env_file::SourceMode;
 use chappai::paths::AppPaths;
 use chappai::skill::{self, InstallResult};
 use chappai::url_parse::ParsedUrl;
@@ -65,6 +66,9 @@ enum Command {
     Env {
         #[arg(long, default_value = ".")]
         path: PathBuf,
+        /// Replace this linked worktree's environment with the main worktree's, then reapply managed values. Discards local edits.
+        #[arg(long)]
+        reset_from_main: bool,
     },
     Skill {
         #[command(subcommand)]
@@ -341,8 +345,16 @@ fn run() -> Result<()> {
             }
         },
         Command::Reference => print!("{REFERENCE}"),
-        Command::Env { path } => {
-            let env_path = app.regenerate_env(&path)?;
+        Command::Env {
+            path,
+            reset_from_main,
+        } => {
+            let mode = if reset_from_main {
+                SourceMode::ResetFromMain
+            } else {
+                SourceMode::Preserve
+            };
+            let env_path = app.regenerate_env(&path, mode)?;
             println!("{}", env_path.display());
         }
         Command::Skill { command } => match command {
@@ -391,6 +403,7 @@ Substitutions:
   ${services.<name>.target}      direct host:port target for every service
   ${services.<name>.host}        routed host and optional Caddy port; requires expose: true
   ${workspace.name}              resolved workspace name
+  ${workspace.root}              absolute workspace root
   ${project.name}                resolved project name
 
 Use ${services.<name>.target} for private direct traffic, for example
@@ -401,10 +414,13 @@ expose: false still allocates and manages the listener port; it only disables
 Caddy routing. Ports used solely inside an isolated container network need no
 host allocation, but every published host port does.
 
-Environment defaults: output is .env and input is .env.input. Chappai uses the
-input only to bootstrap a missing output, then updates only values declared in
-environment.values while preserving unrelated output entries. `chappai env`
-regenerates that output; it is not an inspection command. After provisioning,
+Environment defaults: output is .env and input is .env.input. A linked worktree
+with no output is seeded from the main worktree's output if available, otherwise
+from its own input. Keep secret-bearing environment files Git-ignored. Chappai
+updates only values declared in environment.values in an existing output.
+`chappai env --reset-from-main` explicitly replaces the linked worktree's
+output from the main worktree before reapplying managed values, discarding local
+edits. `chappai env` regenerates output; it is not an inspection command. After provisioning,
 `chappai workspace info --json` reports resolved non-secret service metadata.
 
 Multi-endpoint example (one process, private collector and routed UI):

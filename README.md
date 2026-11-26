@@ -300,6 +300,7 @@ ${services.api.host}    -> api.feat-live-search.myapp.localhost
 ${services.api.target_host} -> 127.0.0.1
 ${services.api.target}  -> 127.0.0.1:3000
 ${workspace.name}       -> feat-live-search
+${workspace.root}       -> /home/dev/worktrees/feat-live-search
 ${project.name}         -> myapp
 ```
 
@@ -327,14 +328,16 @@ environment:
 
 `${services.jaeger-otlp.target}` resolves to a direct loopback target and does not need a route. Browser users can use `http://${services.jaeger-ui.host}`. To route the collector through Caddy instead, set `jaeger-otlp.expose: true` and use `http://${services.jaeger-otlp.host}`. Chappai allocates and communicates these endpoint identities; it does not start or supervise the process.
 
-Chappai reads `.env` when it exists. Otherwise, it starts from `.env.input` when available. It replaces or appends only keys listed under `environment.values`, preserving unrelated assignments, comments, and ordering. For the configuration above, it writes:
+Chappai reads `.env` when it exists. For a linked Git worktree with no `.env` yet, it first tries the main worktree's `.env` (or that checkout's configured `environment.output`). If there is no main checkout or source file, it uses the current worktree's `.env.input` when available. It replaces or appends only keys listed under `environment.values`, preserving unrelated assignments, comments, and ordering. For the configuration above, it writes:
 
 ```text
 API_PORT=3000
 API_URL=http://api.feat-live-search.myapp.localhost
 ```
 
-`output` and `input` are configurable workspace-relative paths. The input file is used only to bootstrap a missing output file; after that, the output is the source for subsequent updates. Duplicate definitions or multiline values for a managed key are rejected rather than rewritten ambiguously.
+`output` and `input` are configurable workspace-relative paths. Keep secret-bearing environment files Git-ignored in every worktree. Declare settings that must differ between worktrees under `environment.values` (for example, `SQLITE_PATH: ${workspace.root}/data/dev.sqlite`).
+
+To pick up a rotated key or other changes from the main checkout, run `chappai env --reset-from-main` in a provisioned linked worktree. This **discards local edits and worktree-only keys**, then reapplies the current worktree's managed values. If the main source is missing or cannot be read or merged, the existing output is left alone. Duplicate definitions or multiline values for a managed key are rejected rather than rewritten ambiguously.
 
 ## Caddy Integration
 

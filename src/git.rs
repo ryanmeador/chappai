@@ -30,6 +30,32 @@ pub fn discover(path: &Path) -> Option<GitContext> {
     })
 }
 
+/// Return the main checkout only when `path` belongs to a linked worktree.
+pub fn main_worktree(path: &Path) -> Option<PathBuf> {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(["worktree", "list", "--porcelain", "-z"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    // Git lists the main worktree first. A bare repository has no main checkout.
+    let mut fields = output.stdout.split(|byte| *byte == 0);
+    let main = fields.next()?.strip_prefix(b"worktree ")?;
+    if fields
+        .take_while(|field| !field.is_empty())
+        .any(|field| field == b"bare")
+    {
+        return None;
+    }
+    let main = Path::new(std::str::from_utf8(main).ok()?)
+        .canonicalize()
+        .ok()?;
+    (main != path.canonicalize().ok()?).then_some(main)
+}
+
 pub fn sanitize_remote(remote: &str) -> String {
     let remote = remote.trim();
     if !remote.contains("://")

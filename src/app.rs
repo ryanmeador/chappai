@@ -214,6 +214,7 @@ impl App {
             &workspace,
             &services,
             origin_template.as_deref(),
+            env_file::SourceMode::Preserve,
         )?;
         Ok(ProvisionResult {
             project,
@@ -223,7 +224,7 @@ impl App {
         })
     }
 
-    pub fn regenerate_env(&self, path: &Path) -> Result<PathBuf> {
+    pub fn regenerate_env(&self, path: &Path, mode: env_file::SourceMode) -> Result<PathBuf> {
         let canonical = std::fs::canonicalize(path)
             .with_context(|| format!("resolve workspace path {}", path.display()))?;
         let git_context = git::discover(&canonical);
@@ -251,7 +252,7 @@ impl App {
             .caddy
             .resolved_origin
             .as_deref());
-        env_file::write(&root, &config, project, workspace, &services, origin)
+        env_file::write(&root, &config, project, workspace, &services, origin, mode)
     }
 
     pub fn workspace_info(&self, path: &Path) -> Result<WorkspaceInfo> {
@@ -561,6 +562,7 @@ impl App {
                     workspace,
                     &services,
                     Some(&result.origin_template),
+                    env_file::SourceMode::Preserve,
                 )?;
                 Result::<()>::Ok(())
             })();

@@ -1,10 +1,17 @@
-use crate::config::ProjectConfig;
+use crate::config::{EnvironmentConfig, ProjectConfig};
+use crate::git;
 use crate::model::{Project, Service, Workspace};
 use crate::url_parse::ParsedUrl;
 use anyhow::{Context, Result, bail};
 use std::collections::{BTreeMap, HashSet};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum SourceMode {
+    Preserve,
+    ResetFromMain,
+}
 
 pub fn write(
     root: &Path,
@@ -13,6 +20,7 @@ pub fn write(
     workspace: &Workspace,
     services: &[Service],
     origin_template: Option<&str>,
+    mode: SourceMode,
 ) -> Result<PathBuf> {
     let destination = destination(root, config)?;
     let parent = destination
@@ -23,7 +31,7 @@ pub fn write(
         .with_context(|| format!("create environment directory {}", parent.display()))?;
     ensure_within_root(root, parent)?;
 
-    let source = read_source(root, config, &destination)?;
+    let source = read_source(root, config, &destination, mode)?;
     let values = render(config, project, workspace, services, origin_template)?;
     let contents = merge(&source, &values)?;
     let existing_permissions = destination
@@ -61,7 +69,7 @@ pub fn validate(
         .parent()
         .context("environment file has no parent")?;
     ensure_within_root(root, parent)?;
-    let source = read_source(root, config, &destination)?;
+    let source = read_source(root, config, &destination, SourceMode::Preserve)?;
     let values = render(config, project, workspace, services, origin_template)?;
     merge(&source, &values)?;
     Ok(())
@@ -94,14 +102,56 @@ fn normalize_relative_path(path: &Path) -> PathBuf {
         .collect()
 }
 
-fn read_source(root: &Path, config: &ProjectConfig, destination: &Path) -> Result<String> {
-    let source = if destination.exists() {
-        destination.to_path_buf()
-    } else {
-        root.join(normalize_relative_path(&config.environment.input))
-    };
+fn read_source(
+    root: &Path,
+    config: &ProjectConfig,
+    destination: &Path,
+    mode: SourceMode,
+) -> Result<String> {
+    let reset = mode == SourceMode::ResetFromMain;
+    if !reset && destination.try_exists()? {
+        ensure_within_root(root, destination)?;
+        return std::fs::read_to_string(destination)
+            .with_context(|| format!("read {}", destination.display()));
+    }
+    if let Some(main) = git::main_worktree(root) {
+        let main_config = main.join("chappai.yaml");
+        let output = if main_config.try_exists()? {
+            ensure_within_root(&main, &main_config)?;
+            ProjectConfig::load(&main_config)?.environment.output
+        } else {
+            EnvironmentConfig::default().output
+        };
+        validate_relative_path(&output)?;
+        let source = main.join(normalize_relative_path(&output));
+        ensure_within_root(&main, &source)?;
+        match source.metadata() {
+            Ok(metadata) if metadata.is_file() => {
+                return std::fs::read_to_string(&source)
+                    .with_context(|| format!("read {}", source.display()));
+            }
+            Ok(_) => bail!(
+                "main worktree environment source is not a file: {}",
+                source.display()
+            ),
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(error).with_context(|| format!("inspect {}", source.display()));
+            }
+            Err(_) if reset => {
+                bail!(
+                    "main worktree environment file does not exist: {}",
+                    source.display()
+                );
+            }
+            Err(_) => {}
+        }
+    } else if reset {
+        bail!("--reset-from-main requires a linked Git worktree with a main checkout");
+    }
+
+    let source = root.join(normalize_relative_path(&config.environment.input));
     ensure_within_root(root, &source)?;
-    if !source.exists() {
+    if !source.try_exists()? {
         return Ok(String::new());
     }
     std::fs::read_to_string(&source).with_context(|| format!("read {}", source.display()))
@@ -150,6 +200,7 @@ fn render(
     let mut unrouted = HashSet::new();
     context.insert("project.name".to_owned(), project.name.clone());
     context.insert("workspace.name".to_owned(), workspace.name.clone());
+    context.insert("workspace.root".to_owned(), workspace.path.clone());
 
     for service in services {
         let prefix = format!("services.{}", service.name);

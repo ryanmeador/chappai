@@ -1,6 +1,137 @@
 use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
 use std::fs;
+use std::path::Path;
+use std::process::Command;
+
+fn git(path: &Path, args: &[&str]) {
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(path)
+        .args(args)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn linked_worktree_seeds_and_explicitly_resets_its_environment_from_main() {
+    let temporary = tempfile::tempdir().unwrap();
+    let main = temporary.path().join("main checkout");
+    let linked = temporary.path().join("linked checkout");
+    let data = temporary.path().join("data");
+    let config = temporary.path().join("config");
+    fs::create_dir(&main).unwrap();
+    let main_config = "services:\n  api: {}\nenvironment:\n  output: .env.dev\n";
+    let linked_config = concat!(
+        "services:\n  api: {}\nenvironment:\n  values:\n",
+        "    API_PORT: ${services.api.port}\n",
+        "    SQLITE_PATH: ${workspace.root}/data/dev.sqlite\n",
+    );
+    fs::write(main.join("chappai.yaml"), main_config).unwrap();
+    fs::write(main.join(".gitignore"), ".env\n.env.dev\n").unwrap();
+    fs::write(main.join(".env.input"), "OPENAI_API_KEY=fallback\n").unwrap();
+    git(&main, &["init", "-b", "trunk"]);
+    git(&main, &["add", "chappai.yaml", ".gitignore", ".env.input"]);
+    git(
+        &main,
+        &[
+            "-c",
+            "user.name=Chappai Test",
+            "-c",
+            "user.email=test@example.com",
+            "commit",
+            "-m",
+            "Initial commit",
+        ],
+    );
+    git(
+        &main,
+        &["worktree", "add", "-b", "task", linked.to_str().unwrap()],
+    );
+    fs::write(linked.join("chappai.yaml"), linked_config).unwrap();
+    let main_env = main.join(".env.dev");
+    let linked_env = linked.join(".env");
+    let initial = "# personal settings\nOPENAI_API_KEY='test key'\nAPI_PORT=1\n";
+    fs::write(&main_env, initial).unwrap();
+
+    let run = |path: &Path, args: &[&str]| {
+        cargo_bin_cmd!("chappai")
+            .arg("--data-dir")
+            .arg(&data)
+            .arg("--config-dir")
+            .arg(&config)
+            .args(args)
+            .arg("--path")
+            .arg(path)
+            .assert()
+    };
+    let provision = &["workspace", "provision", "--no-caddy"];
+    run(&linked, provision).success();
+    let seeded = fs::read_to_string(&linked_env).unwrap();
+    assert!(seeded.starts_with("# personal settings\nOPENAI_API_KEY='test key'\n"));
+    assert!(!seeded.contains("API_PORT=1\n"));
+    let port = seeded
+        .lines()
+        .find(|line| line.starts_with("API_PORT="))
+        .unwrap();
+    assert!(seeded.contains(&format!(
+        "SQLITE_PATH=\"{}/data/dev.sqlite\"",
+        linked.canonicalize().unwrap().display()
+    )));
+    assert_eq!(fs::read_to_string(&main_env).unwrap(), initial);
+
+    let rotated = "OPENAI_API_KEY=rotated\nAPI_PORT=1\n";
+    fs::write(&main_env, rotated).unwrap();
+    let edited = format!("{seeded}LOCAL_ONLY=keep\n");
+    fs::write(&linked_env, &edited).unwrap();
+    run(&linked, provision).success();
+    run(&linked, &["env"]).success();
+    assert_eq!(fs::read_to_string(&linked_env).unwrap(), edited);
+
+    let reset = &["env", "--reset-from-main"];
+    run(&linked, reset)
+        .success()
+        .stdout(predicate::str::contains("rotated").not());
+    let refreshed = fs::read_to_string(&linked_env).unwrap();
+    assert!(refreshed.starts_with("OPENAI_API_KEY=rotated\n"));
+    assert!(refreshed.lines().any(|line| line == port));
+    assert!(!refreshed.contains("LOCAL_ONLY"));
+    assert_eq!(fs::read_to_string(&main_env).unwrap(), rotated);
+
+    fs::write(&main_env, "SECRET=\"unterminated\n").unwrap();
+    run(&linked, reset)
+        .failure()
+        .stderr(predicate::str::contains("unterminated multiline"));
+    assert_eq!(fs::read_to_string(&linked_env).unwrap(), refreshed);
+    fs::remove_file(&main_env).unwrap();
+    run(&linked, reset)
+        .failure()
+        .stderr(predicate::str::contains(
+            "main worktree environment file does not exist",
+        ));
+    assert_eq!(fs::read_to_string(&linked_env).unwrap(), refreshed);
+    fs::remove_file(&linked_env).unwrap();
+    run(&linked, provision).success();
+    assert!(
+        fs::read_to_string(&linked_env)
+            .unwrap()
+            .starts_with("OPENAI_API_KEY=fallback\n")
+    );
+
+    run(&main, provision).success();
+    run(&main, reset)
+        .failure()
+        .stderr(predicate::str::contains("requires a linked Git worktree"));
+    assert_eq!(
+        fs::read_to_string(&main_env).unwrap(),
+        "OPENAI_API_KEY=fallback\n"
+    );
+}
 
 #[test]
 fn provisions_and_lists_a_workspace() {
