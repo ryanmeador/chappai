@@ -162,6 +162,12 @@ pub struct ServiceConfig {
     pub remote_aliases: Vec<String>,
     #[serde(default)]
     pub health: Option<HealthCheck>,
+    #[serde(default = "required_for_startup")]
+    pub required_for_startup: bool,
+}
+
+fn required_for_startup() -> bool {
+    true
 }
 
 fn loopback() -> String {

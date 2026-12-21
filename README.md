@@ -31,7 +31,8 @@ To install a development build from a checkout:
 cargo install --path .
 ```
 
-Install the Chappai setup skill globally after installing the CLI:
+If you aren't using the OpenCode plugin, you can install the Chappai setup skill
+globally after installing the CLI:
 
 ```sh
 chappai skill install
@@ -45,6 +46,11 @@ run `cargo uninstall chappai`; remove the installed skill separately if wanted:
 ```sh
 rm -rf ~/.agents/skills/chappai-setup
 ```
+
+The [Chappai OpenCode plugin](https://github.com/ryanmeador/chappai/tree/main/integrations/opencode#readme) adds worktree
+service links and health to OpenCode 2.6.6 or newer, including Web builds with
+third-party GUI plugin support. It also exposes the setup
+skill automatically and preserves any copy OpenCode already discovers.
 
 ## Set Up Caddy
 
@@ -188,7 +194,7 @@ chappai workspace provision --project myapp --name local-demo
 ```text
 chappai up [--path PATH] [--project NAME] [--name NAME] [--no-caddy]
 chappai workspace provision [--path PATH] [--project NAME] [--name NAME] [--no-caddy]
-chappai workspace info [--path PATH] [--json]
+chappai workspace info [--path PATH] [--json [--health [--required-only] | --listeners-only]]
 chappai workspace release [--path PATH]
 chappai service add NAME [--port PORT] [--host HOST]
 chappai service remove NAME
@@ -203,7 +209,10 @@ chappai dashboard [--port PORT] [--no-open] [--no-caddy]
 chappai skill install [--path DIR] [--force]
 ```
 
-`workspace info` reports the current workspace's project, service ports, target hosts, routed hosts, and URLs without reading or printing `.env`. Use `--json` for coding-agent integrations.
+`workspace info` reports the current workspace's project, service ports, target hosts, routed hosts, and URLs without reading or printing `.env`. Use `--json` for coding-agent integrations; add `--health` for per-service health and listener status, plus the workspace-level `ready` verdict.
+Add `--required-only` to `--health` to probe only required services. Use
+`--json --listeners-only` to check all assigned TCP ports without running HTTP
+health checks.
 
 `reference` prints the distributed `chappai.yaml` schema, environment substitutions, and routing rules. It is available without a project directory, a source checkout, or Caddy.
 
@@ -289,6 +298,8 @@ environment:
 ```
 
 Health checks power `chappai status` and the dashboard. The HTTP path is an endpoint provided by your application, not by Chappai. A `2xx` or `3xx` response is considered up.
+
+Set `required_for_startup: false` on opt-in services. `chappai workspace info --json --health` still reports their health and listener state, but its top-level `ready` verdict only requires the services marked required (the default) to be registered, listening, and healthy. `chappai up` still hands off to the launcher without waiting.
 
 If the service does not expose a health endpoint, use `type: tcp` or omit `health`; both treat a successful TCP connection as up.
 

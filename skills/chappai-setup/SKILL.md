@@ -62,7 +62,7 @@ Apply these rules:
 - Set `commands.start` to the existing project development command when one is known. Do not invent a process manager or change scripts merely to use Chappai.
 - For directories that are not Git worktrees, add `project.name` and `workspace.name`, or explain that the user must pass `--project` and `--name` when provisioning.
 
-Supported project fields are `project.name`, `workspace.name`, `services`, `environment` (`output`, `input`, and `values`), and `commands.start`. Supported service fields are `expose`, `target_host`, `port`, `hostname`, `remote_aliases`, and `health`. The available substitutions are `${services.<name>.port}`, `${services.<name>.target_host}`, `${services.<name>.target}`, `${services.<name>.host}`, `${workspace.name}`, and `${project.name}`.
+Supported project fields are `project.name`, `workspace.name`, `services`, `environment` (`output`, `input`, and `values`), and `commands.start`. Supported service fields are `expose`, `target_host`, `port`, `hostname`, `remote_aliases`, `health`, and `required_for_startup`. Set `required_for_startup: false` for opt-in services that should not block startup readiness. The available substitutions are `${services.<name>.port}`, `${services.<name>.target_host}`, `${services.<name>.target}`, `${services.<name>.host}`, `${workspace.name}`, and `${project.name}`.
 
 ## Multiple Endpoints From One Process
 

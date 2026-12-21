@@ -1,5 +1,5 @@
 use anyhow::Result;
-use chappai::app::{App, ProvisionOptions, SharedServiceOptions};
+use chappai::app::{App, ProvisionOptions, SharedServiceOptions, WorkspaceProbe};
 use chappai::caddy::SyncOptions;
 use chappai::dashboard::DashboardOptions;
 use chappai::env_file::SourceMode;
@@ -84,6 +84,15 @@ enum WorkspaceCommand {
         path: PathBuf,
         #[arg(long)]
         json: bool,
+        /// Check the health of the workspace's registered services.
+        #[arg(long, requires = "json")]
+        health: bool,
+        /// With --health, report and probe only startup-required services.
+        #[arg(long, requires = "health")]
+        required_only: bool,
+        /// Check assigned TCP ports without running HTTP health checks.
+        #[arg(long, requires = "json", conflicts_with = "health")]
+        listeners_only: bool,
     },
     /// Assign ports, update the managed environment, and sync routes. Chappai is not a supervisor and does not manage service processes.
     Provision(ProvisionArgs),
@@ -185,8 +194,22 @@ fn run() -> Result<()> {
             start.exec()?;
         }
         Command::Workspace { command } => match command {
-            WorkspaceCommand::Info { path, json } => {
-                let info = app.workspace_info(&path)?;
+            WorkspaceCommand::Info {
+                path,
+                json,
+                health,
+                required_only,
+                listeners_only,
+            } => {
+                let info = if required_only {
+                    app.inspect_workspace(&path, WorkspaceProbe::RequiredHealth)?
+                } else if listeners_only {
+                    app.inspect_workspace(&path, WorkspaceProbe::Listeners)?
+                } else if health {
+                    app.workspace_info_with_health(&path)?
+                } else {
+                    app.workspace_info(&path)?
+                };
                 if json {
                     println!("{}", serde_json::to_string_pretty(&info)?);
                 } else {
@@ -395,7 +418,8 @@ environment:
 
 Top-level fields: project.name, workspace.name, services, environment, and
 commands.start. Service fields: expose, target_host, port, hostname,
-remote_aliases, and health (type: http with path, or type: tcp).
+remote_aliases, health (type: http with path, or type: tcp), and
+required_for_startup (defaults to true; false excludes a service from readiness).
 
 Substitutions:
   ${services.<name>.port}        assigned listener port for every service
@@ -422,6 +446,7 @@ updates only values declared in environment.values in an existing output.
 output from the main worktree before reapplying managed values, discarding local
 edits. `chappai env` regenerates output; it is not an inspection command. After provisioning,
 `chappai workspace info --json` reports resolved non-secret service metadata.
+Add `--health` to check the registered services and report workspace readiness.
 
 Multi-endpoint example (one process, private collector and routed UI):
 

@@ -3,7 +3,8 @@ use crate::git;
 use crate::http::HttpClient;
 use crate::model::{HealthCheck, Registry, Service, Workspace};
 use serde::Serialize;
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::io::ErrorKind;
+use std::net::{Ipv6Addr, TcpStream, ToSocketAddrs};
 use std::path::Path;
 use std::time::Duration;
 use uuid::Uuid;
@@ -118,7 +119,7 @@ fn service_urls(registry: &Registry, service: &Service) -> Vec<String> {
         .collect()
 }
 
-fn health(service: &Service) -> ServiceState {
+pub(crate) fn health(service: &Service) -> ServiceState {
     match &service.health {
         Some(HealthCheck::Http { path }) => {
             let path = if path.starts_with('/') {
@@ -126,30 +127,47 @@ fn health(service: &Service) -> ServiceState {
             } else {
                 format!("/{path}")
             };
-            let url = format!("http://{}:{}{path}", service.target_host, service.port);
+            let host = &service.target_host;
+            let authority = if host.parse::<Ipv6Addr>().is_ok() {
+                format!("[{host}]:{}", service.port)
+            } else {
+                format!("{host}:{}", service.port)
+            };
+            let url = format!("http://{authority}{path}");
             let result = HttpClient::new(Duration::from_millis(700)).get_status(&url);
             match result {
                 Ok(status) if (200..400).contains(&status) => ServiceState::Up,
                 _ => ServiceState::Down,
             }
         }
-        Some(HealthCheck::Tcp) | None => tcp_health(service),
+        Some(HealthCheck::Tcp) | None => probe_listener(service, false),
     }
 }
 
-fn tcp_health(service: &Service) -> ServiceState {
-    let addresses: Vec<SocketAddr> =
-        match (service.target_host.as_str(), service.port).to_socket_addrs() {
-            Ok(addresses) => addresses.collect(),
-            Err(_) => return ServiceState::Unknown,
-        };
-    if addresses
-        .iter()
-        .any(|address| TcpStream::connect_timeout(address, Duration::from_millis(300)).is_ok())
-    {
-        ServiceState::Up
+pub(crate) fn listener_state(service: &Service) -> ServiceState {
+    probe_listener(service, true)
+}
+
+fn probe_listener(service: &Service, require_refusal: bool) -> ServiceState {
+    let Ok(addresses) = (service.target_host.as_str(), service.port).to_socket_addrs() else {
+        return ServiceState::Unknown;
+    };
+    let mut state = ServiceState::Down;
+    let mut checked = false;
+    for address in addresses {
+        checked = true;
+        match TcpStream::connect_timeout(&address, Duration::from_millis(300)) {
+            Ok(_) => return ServiceState::Up,
+            Err(error) if require_refusal && error.kind() != ErrorKind::ConnectionRefused => {
+                state = ServiceState::Unknown;
+            }
+            Err(_) => {}
+        }
+    }
+    if require_refusal && !checked {
+        ServiceState::Unknown
     } else {
-        ServiceState::Down
+        state
     }
 }
 

@@ -1,0 +1,37 @@
+{
+  "name": "opencode-chappai",
+  "version": "0.1.0",
+  "description": "Worktree service links and Chappai guidance for OpenCode",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=22.19.0" },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ryanmeador/chappai.git",
+    "directory": "integrations/opencode"
+  },
+  "exports": {
+    ".": "./src/index.ts",
+    "./gui-experimental": "./gui/plugin.toml"
+  },
+  "files": [
+    "src",
+    "gui",
+    "dist/skills",
+    "dist/LICENSE"
+  ],
+  "scripts": {
+    "build": "node scripts/package-assets.mjs",
+    "check": "tsc --noEmit && tsc -p gui",
+    "prepack": "npm run build"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.6.6",
+    "effect": "^4.1.0",
+    "yaml": "^2.9.0"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "typescript": "^6.0.0"
+  }
+}

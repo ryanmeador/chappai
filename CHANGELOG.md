@@ -5,6 +5,18 @@ All notable changes to Chappai are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Until 1.0, minor releases may include breaking changes.
 
+## 0.5.0 - 2026-12-07
+
+- Added `chappai workspace info --json --health` to check registered services
+  in a single worktree.
+- Added a workspace `ready` verdict to the scoped health report.
+  Services marked `required_for_startup: false` retain their own health status
+  without blocking readiness.
+- Added a plugin for OpenCode Desktop 2.6.6 or newer and Web builds with
+  third-party GUI plugin support, with worktree service links, health,
+  startup verification, selectable startup output, and the bundled `chappai-setup`
+  skill.
+
 ## 0.3.1 - 2026-09-01
 
 - Fixed provisioning a secondary Git worktree so it retains the existing

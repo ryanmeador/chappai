@@ -63,6 +63,16 @@ pub struct WorkspaceInfo {
     pub workspace: String,
     pub path: String,
     pub services: Vec<WorkspaceServiceInfo>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ready: Option<bool>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum WorkspaceProbe {
+    Metadata,
+    Health,
+    RequiredHealth,
+    Listeners,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -73,6 +83,12 @@ pub struct WorkspaceServiceInfo {
     pub target: String,
     pub host: Option<String>,
     pub url: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state: Option<status::ServiceState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub listener_state: Option<status::ServiceState>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub required_for_startup: Option<bool>,
 }
 
 impl StartCommand {
@@ -256,6 +272,14 @@ impl App {
     }
 
     pub fn workspace_info(&self, path: &Path) -> Result<WorkspaceInfo> {
+        self.inspect_workspace(path, WorkspaceProbe::Metadata)
+    }
+
+    pub fn workspace_info_with_health(&self, path: &Path) -> Result<WorkspaceInfo> {
+        self.inspect_workspace(path, WorkspaceProbe::Health)
+    }
+
+    pub fn inspect_workspace(&self, path: &Path, probe: WorkspaceProbe) -> Result<WorkspaceInfo> {
         let root = workspace_lookup_path(path)?;
         let registry = self.store.read()?;
         let workspace = registry
@@ -268,11 +292,36 @@ impl App {
             .iter()
             .find(|project| project.id == workspace.project_id)
             .context("workspace project is missing from registry")?;
-        let services = registry
+        // Use the current config so an optionality change does not require reprovisioning,
+        // and a newly declared required service cannot be mistaken for ready.
+        let check_health = matches!(
+            probe,
+            WorkspaceProbe::Health | WorkspaceProbe::RequiredHealth
+        );
+        let required = check_health
+            .then(|| {
+                let config = ProjectConfig::load(&root.join("chappai.yaml"))?;
+                config
+                    .services
+                    .iter()
+                    .filter(|(_, service)| service.required_for_startup)
+                    .map(|(name, _)| slug(name))
+                    .collect::<Result<std::collections::BTreeSet<_>>>()
+            })
+            .and_then(Result::ok);
+        let services: Vec<_> = registry
             .services
             .iter()
             .filter(|service| service.workspace_id == Some(workspace.id))
+            .filter(|service| {
+                probe != WorkspaceProbe::RequiredHealth
+                    || required
+                        .as_ref()
+                        .is_some_and(|names| names.contains(&service.name))
+            })
             .map(|service| {
+                let listener_state =
+                    (probe != WorkspaceProbe::Metadata).then(|| status::listener_state(service));
                 let url = status::service_url(&registry, service);
                 let host = url.as_deref().and_then(|url| {
                     ParsedUrl::parse(url)
@@ -286,6 +335,14 @@ impl App {
                     target: format!("{}:{}", service.target_host, service.port),
                     host,
                     url,
+                    state: check_health.then(|| match service.health {
+                        Some(crate::model::HealthCheck::Http { .. }) => status::health(service),
+                        _ => listener_state.unwrap_or(status::ServiceState::Unknown),
+                    }),
+                    listener_state,
+                    required_for_startup: required
+                        .as_ref()
+                        .map(|names| names.contains(&service.name)),
                 }
             })
             .collect();
@@ -293,6 +350,17 @@ impl App {
             project: project.name.clone(),
             workspace: workspace.name.clone(),
             path: workspace.path.clone(),
+            ready: check_health.then(|| {
+                required.is_some_and(|names| {
+                    names.iter().all(|name| {
+                        services.iter().any(|service| {
+                            &service.name == name
+                                && service.state == Some(status::ServiceState::Up)
+                                && service.listener_state == Some(status::ServiceState::Up)
+                        })
+                    })
+                })
+            }),
             services,
         })
     }

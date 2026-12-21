@@ -1,6 +1,8 @@
 use assert_cmd::cargo::cargo_bin_cmd;
 use predicates::prelude::*;
 use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
 use std::path::Path;
 use std::process::Command;
 
@@ -134,7 +136,56 @@ fn linked_worktree_seeds_and_explicitly_resets_its_environment_from_main() {
 }
 
 #[test]
+fn scoped_readiness_probes_required_ipv6_http_services_only() {
+    let listener = match TcpListener::bind("[::1]:0") {
+        Ok(listener) => listener,
+        Err(error) if error.kind() == std::io::ErrorKind::AddrNotAvailable => return,
+        Err(error) => panic!("{error}"),
+    };
+    let port = listener.local_addr().unwrap().port();
+    let http = tiny_http::Server::from_listener(listener, None).unwrap();
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = temporary.path();
+    fs::write(
+        workspace.join("chappai.yaml"),
+        format!(
+            "project:\n  name: demo\nservices:\n  web:\n    port: {port}\n    target_host: '::1'\n    health:\n      type: http\n      path: /health\n  tracing:\n    required_for_startup: false\n"
+        ),
+    )
+    .unwrap();
+    let command = || {
+        let mut command = cargo_bin_cmd!("chappai");
+        command
+            .current_dir(workspace)
+            .env("CHAPPAI_DATA_DIR", "./data")
+            .env("CHAPPAI_CONFIG_DIR", "./config");
+        command
+    };
+    command()
+        .args(["workspace", "provision", "--no-caddy"])
+        .assert()
+        .success();
+    let responder = std::thread::spawn(move || {
+        let request = http
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap()
+            .expect("expected an IPv6 HTTP health request");
+        assert_eq!(request.url(), "/health");
+        request.respond(tiny_http::Response::empty(204)).unwrap();
+    });
+    command()
+        .args(["workspace", "info", "--json", "--health", "--required-only"])
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"ready\": true"))
+        .stdout(predicate::str::contains("\"name\": \"tracing\"").not());
+    responder.join().unwrap();
+}
+
+#[test]
 fn provisions_and_lists_a_workspace() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
     let temporary = tempfile::tempdir().unwrap();
     let workspace = temporary.path().join("workspace");
     let data = temporary.path().join("data");
@@ -148,7 +199,9 @@ fn provisions_and_lists_a_workspace() {
     .unwrap();
     fs::write(
         workspace.join("chappai.yaml"),
-        "project:\n  name: demo\nservices:\n  api:\n    expose: true\n",
+        format!(
+            "project:\n  name: demo\nservices:\n  api:\n    expose: true\n    port: {port}\n    health:\n      type: http\n      path: /health\n"
+        ),
     )
     .unwrap();
 
@@ -177,7 +230,30 @@ fn provisions_and_lists_a_workspace() {
         .assert()
         .success()
         .stdout(predicate::str::contains("\"port\":"))
+        .stdout(predicate::str::contains("\"state\":").not())
+        .stdout(predicate::str::contains("\"listener_state\":").not())
         .stdout(predicate::str::contains("api.default.demo.localhost:8080"));
+
+    let health_server = std::thread::spawn(move || {
+        // The workspace command first makes a TCP-only connection.
+        drop(listener.accept().unwrap());
+        let (mut stream, _) = listener.accept().unwrap();
+        let mut request = [0; 1024];
+        assert!(stream.read(&mut request).unwrap() > 0);
+        stream
+            .write_all(b"HTTP/1.1 503 Service Unavailable\r\nContent-Length: 0\r\n\r\n")
+            .unwrap();
+    });
+    cargo_bin_cmd!("chappai")
+        .args(["--data-dir", data.to_str().unwrap()])
+        .args(["--config-dir", config.to_str().unwrap()])
+        .args(["workspace", "info", "--json", "--health", "--path"])
+        .arg(&workspace)
+        .assert()
+        .success()
+        .stdout(predicate::str::contains("\"state\": \"down\""))
+        .stdout(predicate::str::contains("\"listener_state\": \"up\""));
+    health_server.join().unwrap();
 
     cargo_bin_cmd!("chappai")
         .args(["--data-dir", data.to_str().unwrap()])
