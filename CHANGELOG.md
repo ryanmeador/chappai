@@ -12,6 +12,9 @@ Until 1.0, minor releases may include breaking changes.
 - Added a workspace `ready` verdict to the scoped health report.
   Services marked `required_for_startup: false` retain their own health status
   without blocking readiness.
+- Linked Git worktrees seed their environment files from the main checkout.
+  Use `chappai env --reset-from-main` to replace a worktree's environment with
+  a fresh copy that reapplies its managed values.
 - Added a plugin for OpenCode Desktop 2.6.6 or newer and Web builds with
   third-party GUI plugin support, with worktree service links, health,
   startup verification, selectable startup output, and the bundled `chappai-setup`

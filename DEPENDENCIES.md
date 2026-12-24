@@ -22,7 +22,7 @@ The policy is about reducing exposure to newly published compromises, not avoidi
 | `clap` | CLI parsing and help | Pinned to the newest release outside the quarantine window. |
 | `directories` | XDG and macOS application paths | Small, platform-specific path adapter; latest stable release. |
 | `serde` | Registry/config serialization | Pinned outside the quarantine window. |
-| `serde_json` | Registry and Caddy JSON | Pinned outside the quarantine window. |
+| `serde_json` | Registry and Caddy JSON | `1.0.157` fixes `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659`. |
 | `yaml_serde` | Project/global YAML configuration | Maintained by the YAML organization; replaces deprecated `serde_yaml`. |
 | `sha2` | Stable port probing and routing fingerprints | Widely used RustCrypto implementation. |
 | `tempfile` | Same-directory atomic file replacement | Avoids custom temporary-file race and cleanup logic. |
@@ -51,3 +51,16 @@ cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
 cargo fmt --check
 ```
+
+## OpenCode plugin
+
+The plugin pins `@opencode/plugin` to an exact SDK release. Check the production
+dependency tree with `npm audit --omit=dev` from `integrations/opencode/`.
+
+OpenCode SDK 2.6.7 still brings in `tar` 7 through `@opencode/util`'s `pacote`
+and `@npmcli/arborist` dependencies. This is a known upstream audit finding for
+the plugin's npm release. Follow the
+[pacote migration to `tar` 8](https://github.com/npm/pacote/pull/561). When a
+compatible OpenCode SDK release picks up the fixes on both paths, update the
+SDK pin and verify that a fresh install of the packed plugin no longer
+resolves an affected `tar` version.

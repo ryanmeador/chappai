@@ -21,15 +21,66 @@ For parallel worktrees to be collision-free, Chappai must manage every host port
 
 ## Install
 
+### Prebuilt binary
+
+Download the `.tar.gz` archive for your platform and `SHA256SUMS` from the
+same [GitHub Release](https://github.com/ryanmeador/chappai/releases).
+
+| Platform | Target in the archive name |
+| --- | --- |
+| macOS 11+ on Apple Silicon | `aarch64-apple-darwin` |
+| macOS 11+ on Intel | `x86_64-apple-darwin` |
+| Linux on ARM64 | `aarch64-unknown-linux-musl` |
+| Linux on x86-64 | `x86_64-unknown-linux-musl` |
+
+In the download directory, set `archive` to the downloaded filename and run
+the checksum command for your OS. Continue only if it reports `OK`.
+
 ```sh
-cargo install chappai
+archive=chappai-X.Y.Z-x86_64-unknown-linux-musl.tar.gz
+# On Linux:
+awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum -c -
+# On macOS:
+awk -v file="$archive" '$2 == file' SHA256SUMS | shasum -a 256 -c -
 ```
 
-To install a development build from a checkout:
+```sh
+tar -xzf "$archive"
+mkdir -p "$HOME/.local/bin"
+install -m 755 "${archive%.tar.gz}/chappai" "$HOME/.local/bin/chappai"
+"$HOME/.local/bin/chappai" --version
+```
+
+Add `~/.local/bin` to your `PATH` if it isn't already there. To update, repeat
+with the new archive; to uninstall, remove `~/.local/bin/chappai`.
+The macOS archives are not notarized. If macOS blocks the downloaded binary,
+use the Cargo installation below.
+
+### From crates.io or source
+
+If you have Rust 1.89 or newer, install from
+[crates.io](https://crates.io/crates/chappai):
 
 ```sh
-cargo install --path .
+cargo install --locked chappai
 ```
+
+To install from a checkout, including before a version is published, run this
+from the repository root:
+
+```sh
+cargo install --locked --path .
+```
+
+To update a crates.io installation, rerun `cargo install --locked chappai`.
+To remove a Cargo installation, run `cargo uninstall chappai`.
+
+### OpenCode plugin and setup skill
+
+The [Chappai OpenCode plugin](https://github.com/ryanmeador/chappai/tree/main/integrations/opencode#install)
+adds worktree service links and health to OpenCode Desktop 2.6.6 or newer and
+Web builds with third-party GUI plugin support. It also exposes the setup skill
+and preserves any copy OpenCode already discovers.
 
 If you aren't using the OpenCode plugin, you can install the Chappai setup skill
 globally after installing the CLI:
@@ -40,17 +91,7 @@ chappai skill install
 
 This installs `chappai-setup` in `~/.agents/skills`, which OpenCode loads automatically and other Agent Skills-compatible tools may also discover. Restart OpenCode after installation. The installer preserves a locally modified skill; use `chappai skill install --force` only when you intend to replace local changes. Use `--path DIR` to install into a different agent skill directory.
 
-To update a crates.io installation, rerun `cargo install chappai`. To remove it,
-run `cargo uninstall chappai`; remove the installed skill separately if wanted:
-
-```sh
-rm -rf ~/.agents/skills/chappai-setup
-```
-
-The [Chappai OpenCode plugin](https://github.com/ryanmeador/chappai/tree/main/integrations/opencode#readme) adds worktree
-service links and health to OpenCode 2.6.6 or newer, including Web builds with
-third-party GUI plugin support. It also exposes the setup
-skill automatically and preserves any copy OpenCode already discovers.
+To uninstall the skill, remove `~/.agents/skills/chappai-setup` separately.
 
 ## Set Up Caddy
 

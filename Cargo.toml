@@ -3,14 +3,15 @@ name = "chappai"
 version = "0.5.0"
 edition = "2024"
 rust-version = "1.89"
-description = "Local service registry and Caddy routing manager"
+description = "Stable local ports and Caddy routes for services in Git worktrees"
 license = "MIT"
+readme = "README.md"
 repository = "https://github.com/ryanmeador/chappai"
 homepage = "https://github.com/ryanmeador/chappai"
 documentation = "https://docs.rs/chappai"
 keywords = ["caddy", "development", "localhost", "worktree"]
 categories = ["command-line-utilities", "development-tools"]
-exclude = ["/integrations/"]
+exclude = ["/.github/", "/integrations/", "/scripts/"]
 
 [dependencies]
 anyhow = "=1.0.103"
@@ -18,7 +19,7 @@ chrono = { version = "=0.4.45", features = ["serde"] }
 clap = { version = "=4.6.1", features = ["derive", "env"] }
 directories = "=6.0.0"
 serde = { version = "=1.0.228", features = ["derive"] }
-serde_json = "=1.0.150"
+serde_json = "=1.0.157"
 serde_yaml = { package = "yaml_serde", version = "=0.10.4" }
 sha2 = "=0.10.9"
 tempfile = "=3.27.0"

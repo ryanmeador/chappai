@@ -4,6 +4,9 @@
   "description": "Worktree service links and Chappai guidance for OpenCode",
   "type": "module",
   "license": "MIT",
+  "homepage": "https://github.com/ryanmeador/chappai/tree/main/integrations/opencode#readme",
+  "bugs": "https://github.com/ryanmeador/chappai/issues",
+  "keywords": ["opencode", "opencode-plugin", "chappai", "worktree", "caddy"],
   "engines": { "node": ">=22.19.0" },
   "repository": {
     "type": "git",
@@ -17,8 +20,7 @@
   "files": [
     "src",
     "gui",
-    "dist/skills",
-    "dist/LICENSE"
+    "dist/skills"
   ],
   "scripts": {
     "build": "node scripts/package-assets.mjs",
@@ -26,7 +28,7 @@
     "prepack": "npm run build"
   },
   "dependencies": {
-    "@opencode/plugin": "2.6.6",
+    "@opencode/plugin": "2.6.7",
     "effect": "^4.1.0",
     "yaml": "^2.9.0"
   },

@@ -1,49 +1,93 @@
 # Releasing Chappai
 
-## Release Prerequisites
+Chappai ships as the `chappai` CLI on crates.io, CLI binaries on GitHub
+Releases, and the `opencode-chappai` plugin on npm. The CLI and plugin are
+versioned independently; Git tags use the CLI version.
 
-- The canonical repository, homepage, and documentation URLs in `Cargo.toml`
-  must be current.
-- GitHub Private Vulnerability Reporting must be enabled, and the Security tab
-  must expose **Report a vulnerability**.
-- The maintainer has permission to publish the `chappai` package on crates.io.
+## Local preparation
 
-## Release Checklist
-
-1. Update `version` in `Cargo.toml` and add a dated version section to
-   `CHANGELOG.md`.
-2. Run the required checks:
+1. For a CLI release, update `Cargo.toml`, refresh the root package version in
+   `Cargo.lock`, and update `CHANGELOG.md`. For a plugin release, update
+   `integrations/opencode/package.json`, its lockfile, and `gui/plugin.toml` to
+   the same plugin version. Confirm the documented minimum CLI and OpenCode
+   versions still match the plugin.
+2. Run the Rust checks from the repository root:
 
    ```sh
    cargo fmt --check
-   cargo test --all-targets
-   cargo clippy --all-targets -- -D warnings
+   cargo test --locked --all-targets
+   cargo +1.89 test --locked --all-targets
+   cargo clippy --locked --all-targets -- -D warnings
    cargo audit
-   cargo package
+   cargo package --locked --list
+   cargo publish --locked --dry-run
    ```
 
-3. Inspect the generated crate with `cargo package --list` and confirm it
-   includes the setup skill and required documentation, but no build output or
-   local configuration.
-4. Commit the release changes and create an annotated `vX.Y.Z` tag.
-5. Push the commit and tag, then verify CI against the tag.
-6. Publish the crate:
+   Check that the crate includes the lockfile, license, README, dashboard
+   assets, and `skills/chappai-setup/SKILL.md`, and excludes local configuration
+   and the OpenCode integration. For uncommitted release edits, pass
+   `--allow-dirty` to the two package checks and inspect what was packed.
+3. In `integrations/opencode/`, using Node.js 22.19 or newer, run:
 
    ```sh
-   cargo publish
+   npm ci
+   npm run check
+   npm audit --omit=dev
+   npm pack --dry-run
+   npm pack
+   npm publish --access public --dry-run ./opencode-chappai-X.Y.Z.tgz
    ```
 
-7. Verify installation from a clean environment:
+   Install that exact tarball with `npm install /absolute/path/to/opencode-chappai-X.Y.Z.tgz`
+   in a scratch project. Point an isolated OpenCode configuration at the installed
+   `node_modules/opencode-chappai` directory. Verify that the plugin loads, registers
+   `chappai-setup`, and shows its panel after `server-rpc` approval in a supported
+   desktop or web client. The tarball should include the server and GUI sources, the
+   canonical setup skill, `README.md`, and the root `LICENSE`. Keep the tested
+   tarball for publication; the `X.Y.Z` here is the **plugin** version.
+4. To smoke-test a CLI binary archive locally, install the Rust target for
+   your host with `rustup target add TARGET`, then run
+   `bash scripts/package-release.sh TARGET target/release-artifacts` from the
+   repository root. Use one of the [documented targets](README.md#prebuilt-binary).
+   The script builds the CLI with the locked dependencies, runs it, checks
+   its embedded skill, and packages the binary, README, and license.
+
+## Maintainer release
+
+1. Verify that **Report a vulnerability** is visible on the repository’s
+   **Security** tab; enable Private Vulnerability Reporting in repository
+   settings if necessary. Make sure you can publish to both registries.
+   Authenticate directly with `cargo login` and `npm login` as needed.
+2. Review and commit the release changes, ensure the workflow is on the default
+   branch, and create and push an annotated `vX.Y.Z` tag at the release commit
+   along with the branch. Wait for CI to pass on the tag.
+3. Run the **Release artifacts** workflow against the tag. With the GitHub
+   CLI, use `gh workflow run release-artifacts.yml --ref vX.Y.Z`. The workflow
+   builds Linux and macOS archives for x86-64 and ARM64. It uploads workflow
+   artifacts and does not publish a release or use registry credentials.
+4. Download the `chappai-release` artifact from the successful workflow run and
+   extract it. Verify all four archives in that directory:
 
    ```sh
-   cargo install chappai --version X.Y.Z
-   chappai --version
-   chappai skill install
+   sha256sum -c SHA256SUMS    # Linux
+   shasum -a 256 -c SHA256SUMS # macOS
    ```
 
-8. Create a GitHub Release for the tag with the corresponding changelog
-   entries. Add checksummed platform binaries when binary releases are
-   automated.
+5. From a clean checkout of the release commit, publish the CLI with
+   `cargo publish --locked`.
+6. On GitHub, create a release for the existing tag. Use the corresponding
+   changelog section as release notes and attach all four `.tar.gz` files and
+   the `SHA256SUMS` file individually.
+7. When releasing the plugin, publish the tested tarball with
+   `npm publish --access public /absolute/path/to/opencode-chappai-X.Y.Z.tgz`.
+   For a plugin-only release, skip the CLI tag, binary workflow, crates.io
+   publication, and GitHub Release.
+8. Verify the published channels from a clean environment: install the CLI
+   with `cargo install --locked chappai --version X.Y.Z`, run `chappai --version`,
+   and try `chappai --data-dir /path/to/scratch/data skill install --path /path/to/scratch/skills`.
+   Verify and install a GitHub binary using the [README](README.md#prebuilt-binary).
+   Install the published plugin with `opencode plugin add opencode-chappai@X.Y.Z`
+   (using the plugin version) and confirm the setup skill and panel are available.
 
 ## Security Releases
 

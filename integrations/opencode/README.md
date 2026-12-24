@@ -1,4 +1,4 @@
-# Chappai for OpenCode Desktop
+# Chappai for OpenCode
 
 This plugin adds a **Chappai** tab to local OpenCode Desktop sessions. Open it
 from the side panel’s **+** menu or run **Open Chappai** from the command palette.
@@ -29,10 +29,36 @@ use `chappai up` when asked to start services in a worktree with `chappai.yaml`.
 No separate `chappai skill install` step is needed. If OpenCode already
 discovers a copy of `chappai-setup`, the plugin leaves that copy in place.
 
-## Develop locally
+## Install
 
-Use OpenCode Web or Desktop 2.6.6 or newer, Node.js 22.19 or newer,
-and a `chappai` executable on the OpenCode server’s `PATH`.
+Use OpenCode Desktop 2.6.6 or newer, or a Web build with third-party GUI
+plugin support. Install [Chappai 0.5.0 or newer](https://github.com/ryanmeador/chappai#install)
+on the OpenCode server and make sure `chappai` is on that server’s `PATH`.
+
+Add the [npm package](https://www.npmjs.com/package/opencode-chappai) to the
+`plugins` array in `~/.config/opencode/opencode.json(c)`, preserving any
+existing entries:
+
+```jsonc
+{
+  "$schema": "https://opencode.ai/config.json",
+  "plugins": ["opencode-chappai"]
+}
+```
+
+You can also run `opencode plugin add opencode-chappai` on that server. Use a
+version such as `opencode-chappai@0.1.0` to pin it. Approve the plugin’s
+`server-rpc` capability in **Settings → Extensions → Plugins** when prompted.
+For Web, configure the plugin on the server hosting the sessions.
+
+To check for an update, run `opencode plugin check`. To remove the plugin, delete
+its entry from `plugins` or run `opencode plugin remove` with the configured
+package name (including the version if pinned).
+
+## Install from a checkout
+
+Use this path for development or to try a version that isn't published yet.
+Building the local package requires Node.js 22.19 or newer.
 
 From `integrations/opencode/` in this repo:
 
@@ -52,10 +78,6 @@ global `~/.config/opencode/opencode.json(c)`:
 }
 ```
 
-The GUI loads directly from `gui/plugin.toml`. Approve the plugin’s `server-rpc`
-capability in **Settings → Extensions → Plugins** when prompted by the client.
-For Web, configure the plugin on the server hosting the sessions.
-
 Run `npm run build` after editing the canonical skill at
 `skills/chappai-setup/SKILL.md` to refresh its packaged copy. `npm pack` and
-`npm publish` copy the skill via `prepack`.
+`npm publish` from the checkout stage the skill and license via `prepack`.
