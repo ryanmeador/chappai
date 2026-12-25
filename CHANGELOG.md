@@ -5,6 +5,15 @@ All notable changes to Chappai are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Until 1.0, minor releases may include breaking changes.
 
+## 0.5.1 - 2026-12-24
+
+- Clarified installation, Caddy and ports-only setup, and how to use Chappai
+  with Git worktrees and shared services.
+- Expanded the bundled `chappai-setup` skill to cover starting services,
+  including how to name a detached worktree.
+- Released OpenCode plugin 0.1.1 with a shorter session hint that directs
+  agents to the bundled skill and clearer installation and approval steps.
+
 ## 0.5.0 - 2026-12-07
 
 - Added `chappai workspace info --json --health` to check registered services

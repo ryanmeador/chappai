@@ -1,11 +1,25 @@
 ---
 name: chappai-setup
-description: Configure Chappai when a user asks to add, create, update, or troubleshoot chappai.yaml for an application.
+description: Use when starting local services with Chappai or configuring or troubleshooting a project's ports, hostnames, routes, or chappai.yaml.
 ---
 
 # Chappai Setup
 
-Use this skill only for configuring Chappai in an application. Chappai assigns stable local ports and hostnames to services in a workspace and manages their Caddy routes. For separate worktrees to run without port collisions, every host port bound by every workspace-specific process in every project must be declared in Chappai and the assigned value must reach the actual listener. This includes private, non-HTTP, and auxiliary ports. Chappai is not a process supervisor or deployment tool. `chappai up` is only a convenience command: it provisions, then replaces itself with the project's configured start command. It does not retain a process to supervise services. Continue using the project's own scripts or process manager to stop, restart, deploy, or otherwise manage services.
+Chappai assigns stable local ports and hostnames to services in a workspace and manages their Caddy routes. For separate worktrees to run without port collisions, every host port bound by every workspace-specific process in every project must be declared in Chappai and the assigned value must reach the actual listener. This includes private, non-HTTP, and auxiliary ports.
+
+## Start services
+
+When the user asks to start services in a workspace with `chappai.yaml`, run
+`chappai up` from the workspace root. It provisions the workspace and runs
+`commands.start`. Use the project's existing tools to stop, restart, or deploy services.
+
+If Git HEAD is detached and `workspace.name` is already set, use that name.
+Otherwise, prefer creating an appropriately named branch at the current
+commit. Chappai uses the branch name for the workspace by default, and later
+commits will land on that branch. If the worktree should stay detached, run
+`chappai up --name <name>` with a name unique within the project.
+
+Use `chappai workspace info --json` to find the assigned ports and URLs.
 
 ## Inspect First
 
@@ -104,7 +118,9 @@ After writing the configuration, run:
 chappai workspace provision
 ```
 
-This validates the configuration, assigns ports, and updates the managed environment values without starting application processes. Use `chappai up` only when the user asks to start the project; it provisions first, then replaces itself with `commands.start`. Never use `up`, `workspace provision`, or `workspace release` to stop, restart, or deploy services: `workspace release` only unregisters the workspace and removes its routes.
+This validates the configuration, assigns ports, and updates the managed
+environment without starting application processes. `chappai workspace release`
+only unregisters the workspace and removes its routes.
 
 Before reporting completion, compare the service inventory with package scripts, Compose publications, process-manager configuration, and environment templates. Confirm that every workspace-specific host listener has one service entry and that its launch path consumes the corresponding Chappai value. Report any non-configurable or still-unmanaged port as a blocker to collision-free parallel worktrees.
 

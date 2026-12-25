@@ -223,7 +223,7 @@ export default Plugin.define({
       if (config?.isFile()) {
         event.system.push({
           type: "text",
-          text: "This worktree is configured for Chappai. When asked to start its services, run `chappai up` in this worktree. Use `chappai workspace info --json` to find the assigned service ports and URLs.",
+          text: "This worktree uses Chappai. Load `chappai-setup` before starting services with `chappai up` or configuring or troubleshooting local ports and routes.",
         })
       }
     })

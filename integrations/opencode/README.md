@@ -1,66 +1,59 @@
 # Chappai for OpenCode
 
-This plugin adds a **Chappai** tab to local OpenCode Desktop sessions. Open it
-from the side panel’s **+** menu or run **Open Chappai** from the command palette.
-It shows the project and worktree, then the services, health, and browser links
-where routes exist. Linked services come first, in `chappai.yaml` declaration
-order. Put your main browser entrypoint first among the linked services to show
-it at the top. The tab refreshes while visible. Services declared but not yet
-registered show **Not provisioned**. Chappai versions without
-`workspace info --json --health` show **Unknown** for registered services.
-In OpenCode Web builds with GUI plugin support, the tab is also available for
-sessions on the server hosting the web app. On narrow screens, look for
-**Chappai** in the **More** menu.
-
-**Start services** runs `chappai up` on the OpenCode server for the current
-worktree. Verified startup requires Chappai 0.5.0 or newer. The panel checks
-for existing listeners before starting and offers **View output**
-for selectable, scrollable startup logs. The copy icon copies all retained
-output (the latest 16,384 characters). After launch, the plugin waits up to
-60 seconds for required services to listen and pass their health checks.
-Services with `required_for_startup: false` still display their health.
-A successful launcher exit alone does not mark services ready.
-A detached Git worktree needs an explicit
-`workspace.name` in `chappai.yaml`; otherwise name its branch or start manually with
-`chappai up --name <name>`.
-
-The plugin also makes the `chappai-setup` skill available and tells the agent to
-use `chappai up` when asked to start services in a worktree with `chappai.yaml`.
-No separate `chappai skill install` step is needed. If OpenCode already
-discovers a copy of `chappai-setup`, the plugin leaves that copy in place.
+Bring your [Chappai](https://github.com/ryanmeador/chappai) worktree into
+[OpenCode](https://opencode.ai/). The **Chappai** tab shows which services are
+running, links to services with routes, and lets you start the app from your session.
 
 ## Install
 
-Use OpenCode Desktop 2.6.6 or newer, or a Web build with third-party GUI
-plugin support. Install [Chappai 0.5.0 or newer](https://github.com/ryanmeador/chappai#install)
-on the OpenCode server and make sure `chappai` is on that server’s `PATH`.
+Use OpenCode Desktop or Web 2.6.6 or newer. The Web build must support
+third-party GUI plugins. Install
+[Chappai 0.5.0 or newer](https://github.com/ryanmeador/chappai#install)
+on the machine hosting your sessions and put `chappai` on the OpenCode
+server’s `PATH`.
 
-Add the [npm package](https://www.npmjs.com/package/opencode-chappai) to the
-`plugins` array in `~/.config/opencode/opencode.json(c)`, preserving any
-existing entries:
+On that machine, install the [npm package](https://www.npmjs.com/package/opencode-chappai)
+through OpenCode:
 
-```jsonc
-{
-  "$schema": "https://opencode.ai/config.json",
-  "plugins": ["opencode-chappai"]
-}
+```sh
+opencode plugin add opencode-chappai
 ```
 
-You can also run `opencode plugin add opencode-chappai` on that server. Use a
-version such as `opencode-chappai@0.1.0` to pin it. Approve the plugin’s
-`server-rpc` capability in **Settings → Extensions → Plugins** when prompted.
-For Web, configure the plugin on the server hosting the sessions.
+If Desktop connects to a remote OpenCode server, install the plugin on both
+the remote server and the machine running Desktop so both parts are available.
 
-To check for an update, run `opencode plugin check`. To remove the plugin, delete
-its entry from `plugins` or run `opencode plugin remove` with the configured
-package name (including the version if pinned).
+> **Approval required:** In **Settings → Extensions → Plugins**, approve the
+> `server-rpc` capability when OpenCode prompts you. The Chappai tab needs it
+> to read and start services.
+
+To pin a version, run `opencode plugin add opencode-chappai@0.1.1`.
+The plugin provides `chappai-setup` automatically and keeps any copy OpenCode
+already discovers. If you installed the skill separately, update it by running
+`chappai skill install` with the latest CLI.
+
+## Use the Chappai tab
+
+In a session, open **Chappai** from the side panel’s **+** menu or run
+**Open Chappai** from the command palette. On narrow screens, look in **More**.
+
+- **Services:** The tab refreshes while visible and shows links first, in
+  `chappai.yaml` declaration order. Services listed in the file but missing
+  from the registry show **Not provisioned**.
+- **Start services:** Runs `chappai up` for the session’s worktree. The plugin
+  checks for existing listeners before starting, then waits up to 60 seconds
+  for required services to listen and pass their health checks. Optional
+  services (`required_for_startup: false`) still show their health.
+- **View output:** Shows selectable startup logs that refresh about every five
+  seconds while the tab is visible. The copy button copies the latest 16,384
+  characters.
+
+Run `opencode plugin check` to check for updates. To uninstall, run
+`opencode plugin remove` with the same package spec you used to install it.
 
 ## Install from a checkout
 
-Use this path for development or to try a version that isn't published yet.
-Building the local package requires Node.js 22.19 or newer.
-
-From `integrations/opencode/` in this repo:
+To try unpublished changes, run this from `integrations/opencode/` in a
+Chappai checkout using Node.js 22.19 or newer:
 
 ```sh
 npm ci
@@ -78,6 +71,5 @@ global `~/.config/opencode/opencode.json(c)`:
 }
 ```
 
-Run `npm run build` after editing the canonical skill at
-`skills/chappai-setup/SKILL.md` to refresh its packaged copy. `npm pack` and
-`npm publish` from the checkout stage the skill and license via `prepack`.
+Re-run `npm run build` after editing `skills/chappai-setup/SKILL.md` in the
+repository root. `npm pack` builds the packaged skill and license automatically.
