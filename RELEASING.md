@@ -61,10 +61,11 @@ versioned independently; Git tags use the CLI version.
 2. Review and commit the release changes, ensure the workflow is on the default
    branch, and create and push an annotated `vX.Y.Z` tag at the release commit
    along with the branch. Wait for CI to pass on the tag.
-3. Run the **Release artifacts** workflow against the tag. With the GitHub
-   CLI, use `gh workflow run release-artifacts.yml --ref vX.Y.Z`. The workflow
-   builds Linux and macOS archives for x86-64 and ARM64. It uploads workflow
-   artifacts and does not publish a release or use registry credentials.
+3. Run the **Release artifacts** workflow from `main` and enter `vX.Y.Z` in
+   the **tag** field. With the GitHub CLI, use
+   `gh workflow run release-artifacts.yml --ref main -f tag=vX.Y.Z`. The workflow
+   checks out the chosen tag and builds Linux and macOS archives for x86-64
+   and ARM64. It uploads workflow artifacts without publishing a release.
 4. Download the `chappai-release` artifact from the successful workflow run and
    extract it. Verify all four archives in that directory:
 
