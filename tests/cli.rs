@@ -21,6 +21,114 @@ fn git(path: &Path, args: &[&str]) {
 }
 
 #[test]
+fn env_keys_lists_only_names_before_provisioning() {
+    let temporary = tempfile::tempdir().unwrap();
+    let workspace = temporary.path();
+    let data = workspace.join("data");
+    let run = |args: &[&str]| {
+        cargo_bin_cmd!()
+            .current_dir(workspace)
+            .env("CHAPPAI_DATA_DIR", &data)
+            .args(args)
+            .assert()
+    };
+
+    let source = concat!(
+        "# COMMENT=hidden\r\n",
+        "export Z_PORT = 3000\r\n",
+        "SECRET=\"first line\r\n",
+        "SECRET_FRAGMENT=second line\r\n",
+        "last line\"\r\n",
+        "A_PORT=4000\r\n",
+        "A_PORT=4001\r\n",
+    );
+    fs::write(workspace.join(".env.input"), source).unwrap();
+    run(&["env", "keys"])
+        .success()
+        .stdout("A_PORT\nSECRET\nZ_PORT\n")
+        .stderr("");
+    assert!(!workspace.join(".env").exists());
+    assert!(!data.exists());
+    assert_eq!(
+        fs::read_to_string(workspace.join(".env.input")).unwrap(),
+        source
+    );
+
+    fs::write(
+        workspace.join("chappai.yaml"),
+        "services:\n  api: {}\nenvironment:\n  output: dev.env\n  input: seed.env\n",
+    )
+    .unwrap();
+    fs::write(workspace.join("seed.env"), "SEED_PORT=5000\n").unwrap();
+    run(&["env", "keys"]).success().stdout("SEED_PORT\n");
+    let output = workspace.join("dev.env");
+    fs::write(&output, "OUTPUT_PORT=6000\n").unwrap();
+    run(&["env", "keys", "--path", "."])
+        .success()
+        .stdout("OUTPUT_PORT\n");
+    run(&[
+        "env",
+        "--data-dir",
+        "data",
+        "--config-dir",
+        "config",
+        "keys",
+    ])
+    .success()
+    .stdout("OUTPUT_PORT\n");
+
+    let malformed = "VISIBLE=5000\nSECRET=\"unterminated\nSECRET_FRAGMENT=hidden\n";
+    fs::write(&output, malformed).unwrap();
+    run(&["env", "keys"])
+        .failure()
+        .stdout("")
+        .stderr(predicate::str::contains("unterminated multiline value"))
+        .stderr(predicate::str::contains("SECRET").not());
+    assert_eq!(fs::read_to_string(&output).unwrap(), malformed);
+
+    fs::write(&output, "VISIBLE=5000\nSECRET=`first\nFRAGMENT=last`\n").unwrap();
+    run(&["env", "keys"])
+        .failure()
+        .stdout("")
+        .stderr("error: unsupported dotenv value syntax on line 2\n");
+
+    fs::write(
+        &output,
+        "VISIBLE=5000\nSECRET=\"prefix\"'first line\nTOKEN_FRAGMENT=inside # '\n",
+    )
+    .unwrap();
+    run(&["env", "keys"])
+        .failure()
+        .stdout("")
+        .stderr("error: unsupported dotenv value syntax on line 2\n");
+
+    run(&["env", "--reset-from-main", "keys"]).failure();
+}
+
+#[cfg(unix)]
+#[test]
+fn env_keys_rejects_named_pipes_as_local_sources() {
+    for name in [".env", ".env.input"] {
+        let workspace = tempfile::tempdir().unwrap();
+        assert!(
+            Command::new("mkfifo")
+                .arg(workspace.path().join(name))
+                .status()
+                .unwrap()
+                .success()
+        );
+        cargo_bin_cmd!()
+            .current_dir(workspace.path())
+            .args(["env", "keys"])
+            .timeout(std::time::Duration::from_secs(2))
+            .assert()
+            .code(1)
+            .stdout("")
+            .stderr("error: could not read the workspace environment source\n");
+    }
+}
+
+#[test]
 fn linked_worktree_seeds_and_explicitly_resets_its_environment_from_main() {
     let temporary = tempfile::tempdir().unwrap();
     let main = temporary.path().join("main checkout");
@@ -72,6 +180,10 @@ fn linked_worktree_seeds_and_explicitly_resets_its_environment_from_main() {
             .arg(path)
             .assert()
     };
+    run(&linked, &["env", "keys"])
+        .success()
+        .stdout("API_PORT\nOPENAI_API_KEY\n");
+    assert!(!linked_env.exists());
     let provision = &["workspace", "provision", "--no-caddy"];
     run(&linked, provision).success();
     let seeded = fs::read_to_string(&linked_env).unwrap();
@@ -392,14 +504,15 @@ fn reference_documents_routing_and_environment_rules() {
         .stdout(predicate::str::contains("multiple ports"))
         .stdout(predicate::str::contains("every host port"))
         .stdout(predicate::str::contains("hard-coded port"))
-        .stdout(predicate::str::contains(".env.input"));
+        .stdout(predicate::str::contains(".env.input"))
+        .stdout(predicate::str::contains("`chappai env keys`"));
 
     cargo_bin_cmd!("chappai")
         .args(["env", "--help"])
         .assert()
         .success()
         .stdout(predicate::str::contains(
-            "Regenerate the configured managed environment output",
+            "Print variable names from the workspace environment source, never values",
         ));
 
     cargo_bin_cmd!("chappai")

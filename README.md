@@ -282,6 +282,7 @@ chappai cleanup [--yes]
 chappai caddy sync
 chappai reference
 chappai env [--path PATH] [--reset-from-main]
+chappai env keys [--path PATH]
 chappai open SERVICE [--print]
 chappai dashboard [--port PORT] [--no-open] [--no-caddy]
 chappai skill install [--path DIR] [--force]
@@ -411,6 +412,12 @@ falls back to the worktree’s `.env.input` if the main file is missing.
 Use `environment.output` and `environment.input` to change these workspace-relative
 paths. Keep files with secrets out of Git and declare any settings that must
 differ across worktrees, such as `SQLITE_PATH: ${workspace.root}/data/dev.sqlite`.
+
+Run `chappai env keys` to list variable names, sorted and deduplicated, without
+printing values or changing files. It reads the existing output or the seed
+source described above. It does not require provisioning or a `chappai.yaml`;
+without one, it uses the default paths. If the source contains unsupported or
+malformed dotenv syntax, the command fails without printing any names.
 
 To pick up changes from the main checkout, run `chappai env --reset-from-main`
 in a provisioned linked worktree. This **discards local edits and worktree-only

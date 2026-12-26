@@ -1,6 +1,6 @@
 {
   "name": "opencode-chappai",
-  "version": "0.1.1",
+  "version": "0.1.2",
   "description": "Worktree service links and Chappai guidance for OpenCode",
   "type": "module",
   "license": "MIT",

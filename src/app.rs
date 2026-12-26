@@ -14,7 +14,7 @@ use anyhow::{Context, Result, bail};
 use chrono::Utc;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -241,10 +241,7 @@ impl App {
     }
 
     pub fn regenerate_env(&self, path: &Path, mode: env_file::SourceMode) -> Result<PathBuf> {
-        let canonical = std::fs::canonicalize(path)
-            .with_context(|| format!("resolve workspace path {}", path.display()))?;
-        let git_context = git::discover(&canonical);
-        let root = git_context.map(|context| context.root).unwrap_or(canonical);
+        let root = existing_workspace_root(path)?;
         let registry = self.store.read()?;
         let workspace = registry
             .workspaces
@@ -269,6 +266,10 @@ impl App {
             .resolved_origin
             .as_deref());
         env_file::write(&root, &config, project, workspace, &services, origin, mode)
+    }
+
+    pub fn environment_keys(&self, path: &Path) -> Result<BTreeSet<String>> {
+        env_file::keys(&existing_workspace_root(path)?)
     }
 
     pub fn workspace_info(&self, path: &Path) -> Result<WorkspaceInfo> {
@@ -686,17 +687,21 @@ fn routing_fingerprint(registry: &Registry) -> Result<Vec<u8>> {
 
 fn workspace_lookup_path(path: &Path) -> Result<PathBuf> {
     if path.exists() {
-        let canonical = std::fs::canonicalize(path)
-            .with_context(|| format!("resolve workspace path {}", path.display()))?;
-        return Ok(git::discover(&canonical)
-            .map(|context| context.root)
-            .unwrap_or(canonical));
+        return existing_workspace_root(path);
     }
     if path.is_absolute() {
         Ok(path.to_path_buf())
     } else {
         Ok(std::env::current_dir()?.join(path))
     }
+}
+
+fn existing_workspace_root(path: &Path) -> Result<PathBuf> {
+    let canonical = std::fs::canonicalize(path)
+        .with_context(|| format!("resolve workspace path {}", path.display()))?;
+    Ok(git::discover(&canonical)
+        .map(|context| context.root)
+        .unwrap_or(canonical))
 }
 
 fn upsert_project(registry: &mut Registry, key: &str, name: &str, update_name: bool) -> Project {

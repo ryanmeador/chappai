@@ -5,6 +5,14 @@ All notable changes to Chappai are documented in this file.
 This project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 Until 1.0, minor releases may include breaking changes.
 
+## 0.6.0 - 2026-12-26
+
+- Added `chappai env keys` to list variable names from a workspace's existing
+  environment file or seed without exposing values or changing the file.
+- Updated `chappai-setup` to use `chappai env keys` rather than inspect
+  environment files directly.
+- Released OpenCode plugin 0.1.2 with the updated setup skill.
+
 ## 0.5.1 - 2026-12-24
 
 - Clarified installation, Caddy and ports-only setup, and how to use Chappai

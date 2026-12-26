@@ -1,4 +1,4 @@
-use anyhow::Result;
+use anyhow::{Result, bail};
 use chappai::app::{App, ProvisionOptions, SharedServiceOptions, WorkspaceProbe};
 use chappai::caddy::SyncOptions;
 use chappai::dashboard::DashboardOptions;
@@ -62,17 +62,29 @@ enum Command {
     },
     /// Print the chappai.yaml schema, substitutions, and service-routing rules.
     Reference,
-    /// Regenerate the configured managed environment output for a provisioned workspace.
+    /// Regenerate the workspace environment or list its variable names.
     Env {
-        #[arg(long, default_value = ".")]
-        path: PathBuf,
+        /// Workspace path for regeneration (defaults to the current directory).
+        #[arg(long)]
+        path: Option<PathBuf>,
         /// Replace this linked worktree's environment with the main worktree's, then reapply managed values. Discards local edits.
         #[arg(long)]
         reset_from_main: bool,
+        #[command(subcommand)]
+        command: Option<EnvCommand>,
     },
     Skill {
         #[command(subcommand)]
         command: SkillCommand,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum EnvCommand {
+    /// Print variable names from the workspace environment source, never values.
+    Keys {
+        #[arg(long, default_value = ".")]
+        path: PathBuf,
     },
 }
 
@@ -369,15 +381,31 @@ fn run() -> Result<()> {
         },
         Command::Reference => print!("{REFERENCE}"),
         Command::Env {
+            path: regeneration_path,
+            reset_from_main,
+            command: Some(EnvCommand::Keys { path }),
+        } => {
+            if regeneration_path.is_some() || reset_from_main {
+                bail!(
+                    "use `env keys --path PATH` to select a workspace; `--reset-from-main` is only for regeneration"
+                );
+            }
+            for key in app.environment_keys(&path)? {
+                println!("{key}");
+            }
+        }
+        Command::Env {
             path,
             reset_from_main,
+            command: None,
         } => {
             let mode = if reset_from_main {
                 SourceMode::ResetFromMain
             } else {
                 SourceMode::Preserve
             };
-            let env_path = app.regenerate_env(&path, mode)?;
+            let path = path.as_deref().unwrap_or_else(|| std::path::Path::new("."));
+            let env_path = app.regenerate_env(path, mode)?;
             println!("{}", env_path.display());
         }
         Command::Skill { command } => match command {
@@ -444,8 +472,10 @@ from its own input. Keep secret-bearing environment files Git-ignored. Chappai
 updates only values declared in environment.values in an existing output.
 `chappai env --reset-from-main` explicitly replaces the linked worktree's
 output from the main worktree before reapplying managed values, discarding local
-edits. `chappai env` regenerates output; it is not an inspection command. After provisioning,
-`chappai workspace info --json` reports resolved non-secret service metadata.
+edits. `chappai env` regenerates output. `chappai env keys` prints variable names
+from the existing output or its seed source without printing values or writing
+files. After provisioning, `chappai workspace info --json` reports resolved
+non-secret service metadata.
 Add `--health` to check the registered services and report workspace readiness.
 
 Multi-endpoint example (one process, private collector and routed UI):

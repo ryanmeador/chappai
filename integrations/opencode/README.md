@@ -26,9 +26,10 @@ the remote server and the machine running Desktop so both parts are available.
 > `server-rpc` capability when OpenCode prompts you. The Chappai tab needs it
 > to read and start services.
 
-To pin a version, run `opencode plugin add opencode-chappai@0.1.1`.
+To pin a version, run `opencode plugin add opencode-chappai@0.1.2`.
 The plugin provides `chappai-setup` automatically and keeps any copy OpenCode
-already discovers. If you installed the skill separately, update it by running
+already discovers. The skill's `chappai env keys` fallback requires CLI 0.6.0
+or newer. If you installed the skill separately, update it by running
 `chappai skill install` with the latest CLI.
 
 ## Use the Chappai tab

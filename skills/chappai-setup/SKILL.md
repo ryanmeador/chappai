@@ -26,13 +26,13 @@ Use `chappai workspace info --json` to find the assigned ports and URLs.
 Before editing, inspect the project root and its existing development setup:
 
 - Read package scripts, Compose files, process-manager files, container port publications, and project documentation to inventory every host listener started for a workspace. Include web and API servers, RPC, metrics, debugging, HMR, telemetry, and other auxiliary ports.
-- Read checked-in `.env.example`, `.env.input`, or equivalent templates to determine which port and URL variables the application consumes. Trace each assigned port through the launcher to the process that binds it; a declaration that the launcher ignores does not prevent collisions. Do not expose secret values.
+- Determine which port and URL variables the application consumes from its code, launch scripts, documentation, or public example templates that contain only placeholders. If the names are still unclear, run `chappai env keys` from the workspace root. It prints names only and works before provisioning or creating `chappai.yaml`. Treat the names as clues: trace each assigned port through the launcher to the process that binds it.
 - Look for hard-coded or default host ports in launch commands and configuration. Ports used only inside an isolated container network do not require Chappai allocation, but every published host port does.
 - Identify a health endpoint only when the application already provides one. Otherwise omit `health` or use `type: tcp`.
 - Check whether `chappai` is installed with `chappai --version`.
 - Run `chappai reference` when determining supported configuration fields or substitutions.
-- After provisioning, use `chappai workspace info --json` to inspect resolved service ports, direct targets, and URLs without reading `.env`.
-- Read the generated environment output only when checked-in configuration does not establish the application's variable convention or when unmanaged values must be preserved. Do not report secret values. `chappai env` regenerates the managed output; it is not an inspection command.
+- After provisioning, use `chappai workspace info --json` to inspect resolved service ports, direct targets, and URLs.
+- Do not open, print, source, or filter actual environment files, including `.env`, `.env.input`, or a custom `environment.input` or `environment.output`. If `chappai env keys` is unavailable or does not establish a mapping, report the unresolved listener. Chappai preserves unmanaged entries when it merges managed values. Plain `chappai env` regenerates the managed output.
 - Do not search Chappai source checkouts, package caches, installed README files, or arbitrary local directories for configuration semantics.
 
 Ask a short question only when service boundaries, the start command, or which services should be reachable in a browser cannot be inferred from the project.
@@ -122,7 +122,7 @@ This validates the configuration, assigns ports, and updates the managed
 environment without starting application processes. `chappai workspace release`
 only unregisters the workspace and removes its routes.
 
-Before reporting completion, compare the service inventory with package scripts, Compose publications, process-manager configuration, and environment templates. Confirm that every workspace-specific host listener has one service entry and that its launch path consumes the corresponding Chappai value. Report any non-configurable or still-unmanaged port as a blocker to collision-free parallel worktrees.
+Before reporting completion, compare the service inventory with package scripts, Compose publications, process-manager configuration, and public example templates. Confirm that every workspace-specific host listener has one service entry and that its launch path consumes the corresponding Chappai value. Report any non-configurable or still-unmanaged port as a blocker to collision-free parallel worktrees.
 
 If Caddy is unavailable, provisioning still succeeds with a warning. Do not install, start, restart, or modify Caddy without the user's approval because this can require elevated privileges and affects other local projects. When Caddy is ready, run `chappai caddy sync`.
 

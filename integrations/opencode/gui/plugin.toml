@@ -1,6 +1,6 @@
 id = "chappai"
 name = "Chappai"
-version = "0.1.1"
+version = "0.1.2"
 contract = "1.22"
 entry = "init.ts"
 description = "Service health and links for the current Chappai worktree"

@@ -2,8 +2,8 @@ use crate::config::{EnvironmentConfig, ProjectConfig};
 use crate::git;
 use crate::model::{Project, Service, Workspace};
 use crate::url_parse::ParsedUrl;
-use anyhow::{Context, Result, bail};
-use std::collections::{BTreeMap, HashSet};
+use anyhow::{Context, Result, anyhow, bail};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{BufWriter, Write};
 use std::path::{Path, PathBuf};
 
@@ -11,6 +11,88 @@ use std::path::{Path, PathBuf};
 pub enum SourceMode {
     Preserve,
     ResetFromMain,
+}
+
+pub fn keys(root: &Path) -> Result<BTreeSet<String>> {
+    let config_path = root.join("chappai.yaml");
+    let environment = if config_path.try_exists()? {
+        ensure_within_root(root, &config_path)?;
+        ProjectConfig::load(&config_path)
+            .map_err(|_| anyhow!("could not load workspace chappai.yaml"))?
+            .environment
+    } else {
+        EnvironmentConfig::default()
+    };
+    let destination = destination(root, &environment)?;
+    let source = read_source(root, &environment, &destination, SourceMode::Preserve)
+        .map_err(|_| anyhow!("could not read the workspace environment source"))?;
+    let mut names = BTreeSet::new();
+    let mut multiline = None;
+    for (index, line) in source.lines().enumerate() {
+        let line_number = index + 1;
+        if let Some((quote, escaped)) = multiline.as_mut() {
+            if key_scan_closes_quote(line, *quote, escaped, line_number)? {
+                multiline = None;
+            }
+            continue;
+        }
+        let line = line.trim_start();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        let (key, value) = assignment(line)
+            .with_context(|| format!("expected a dotenv assignment on line {line_number}"))?;
+        if let Some(quote) = value
+            .chars()
+            .next()
+            .filter(|quote| matches!(quote, '\'' | '"'))
+        {
+            let mut escaped = false;
+            if !key_scan_closes_quote(&value[quote.len_utf8()..], quote, &mut escaped, line_number)?
+            {
+                multiline = Some((quote, escaped));
+            }
+        } else {
+            let unquoted = value
+                .split_once('#')
+                .filter(|(before, _)| before.ends_with(char::is_whitespace))
+                .map_or(value, |(before, _)| before)
+                .trim_end();
+            // Reject other multiline forms rather than treating their contents as assignments.
+            if unquoted.contains(['\'', '"', '`'])
+                || unquoted.starts_with("<<")
+                || unquoted.contains("$(")
+                || unquoted.ends_with('\\')
+            {
+                bail!("unsupported dotenv value syntax on line {line_number}");
+            }
+        }
+        names.insert(key.to_owned());
+    }
+    if multiline.is_some() {
+        bail!("environment source contains an unterminated multiline value");
+    }
+    Ok(names)
+}
+
+fn key_scan_closes_quote(
+    value: &str,
+    quote: char,
+    escaped: &mut bool,
+    line_number: usize,
+) -> Result<bool> {
+    let Some(end) = closing_quote_end(value, quote, escaped) else {
+        return Ok(false);
+    };
+    let suffix = &value[end..];
+    let trimmed = suffix.trim_start();
+    // Refuse constructs that another dotenv or shell parser could still treat as part of the value.
+    if (quote == '\'' && value[..end - quote.len_utf8()].ends_with('\\'))
+        || !(trimmed.is_empty() || (trimmed.len() != suffix.len() && trimmed.starts_with('#')))
+    {
+        bail!("unsupported dotenv value syntax on line {line_number}");
+    }
+    Ok(true)
 }
 
 pub fn write(
@@ -22,7 +104,7 @@ pub fn write(
     origin_template: Option<&str>,
     mode: SourceMode,
 ) -> Result<PathBuf> {
-    let destination = destination(root, config)?;
+    let destination = destination(root, &config.environment)?;
     let parent = destination
         .parent()
         .context("environment file has no parent")?;
@@ -31,7 +113,7 @@ pub fn write(
         .with_context(|| format!("create environment directory {}", parent.display()))?;
     ensure_within_root(root, parent)?;
 
-    let source = read_source(root, config, &destination, mode)?;
+    let source = read_source(root, &config.environment, &destination, mode)?;
     let values = render(config, project, workspace, services, origin_template)?;
     let contents = merge(&source, &values)?;
     let existing_permissions = destination
@@ -64,22 +146,27 @@ pub fn validate(
     services: &[Service],
     origin_template: Option<&str>,
 ) -> Result<()> {
-    let destination = destination(root, config)?;
+    let destination = destination(root, &config.environment)?;
     let parent = destination
         .parent()
         .context("environment file has no parent")?;
     ensure_within_root(root, parent)?;
-    let source = read_source(root, config, &destination, SourceMode::Preserve)?;
+    let source = read_source(
+        root,
+        &config.environment,
+        &destination,
+        SourceMode::Preserve,
+    )?;
     let values = render(config, project, workspace, services, origin_template)?;
     merge(&source, &values)?;
     Ok(())
 }
 
-fn destination(root: &Path, config: &ProjectConfig) -> Result<PathBuf> {
-    validate_relative_path(&config.environment.output)?;
-    validate_relative_path(&config.environment.input)?;
-    let output = normalize_relative_path(&config.environment.output);
-    let input = normalize_relative_path(&config.environment.input);
+fn destination(root: &Path, environment: &EnvironmentConfig) -> Result<PathBuf> {
+    validate_relative_path(&environment.output)?;
+    validate_relative_path(&environment.input)?;
+    let output = normalize_relative_path(&environment.output);
+    let input = normalize_relative_path(&environment.input);
     if output == input {
         bail!("environment input and output files must be different");
     }
@@ -104,15 +191,14 @@ fn normalize_relative_path(path: &Path) -> PathBuf {
 
 fn read_source(
     root: &Path,
-    config: &ProjectConfig,
+    environment: &EnvironmentConfig,
     destination: &Path,
     mode: SourceMode,
 ) -> Result<String> {
     let reset = mode == SourceMode::ResetFromMain;
     if !reset && destination.try_exists()? {
         ensure_within_root(root, destination)?;
-        return std::fs::read_to_string(destination)
-            .with_context(|| format!("read {}", destination.display()));
+        return read_regular_file(destination);
     }
     if let Some(main) = git::main_worktree(root) {
         let main_config = main.join("chappai.yaml");
@@ -149,12 +235,25 @@ fn read_source(
         bail!("--reset-from-main requires a linked Git worktree with a main checkout");
     }
 
-    let source = root.join(normalize_relative_path(&config.environment.input));
+    let source = root.join(normalize_relative_path(&environment.input));
     ensure_within_root(root, &source)?;
     if !source.try_exists()? {
         return Ok(String::new());
     }
-    std::fs::read_to_string(&source).with_context(|| format!("read {}", source.display()))
+    read_regular_file(&source)
+}
+
+fn read_regular_file(path: &Path) -> Result<String> {
+    let metadata = path
+        .metadata()
+        .with_context(|| format!("inspect {}", path.display()))?;
+    if !metadata.is_file() {
+        bail!(
+            "environment source is not a regular file: {}",
+            path.display()
+        );
+    }
+    std::fs::read_to_string(path).with_context(|| format!("read {}", path.display()))
 }
 
 fn validate_relative_path(path: &Path) -> Result<()> {
@@ -382,17 +481,21 @@ fn unclosed_quote(value: &str) -> Option<(char, bool)> {
 }
 
 fn closes_quote(value: &str, quote: char, escaped: &mut bool) -> bool {
-    for character in value.chars() {
+    closing_quote_end(value, quote, escaped).is_some()
+}
+
+fn closing_quote_end(value: &str, quote: char, escaped: &mut bool) -> Option<usize> {
+    for (index, character) in value.char_indices() {
         if quote == '"' && character == '\\' && !*escaped {
             *escaped = true;
             continue;
         }
         if character == quote && !*escaped {
-            return true;
+            return Some(index + character.len_utf8());
         }
         *escaped = false;
     }
-    false
+    None
 }
 
 fn quote_dotenv(value: &str) -> String {
@@ -480,7 +583,7 @@ mod tests {
             "services:\n  api: {}\nenvironment:\n  output: .env\n  input: ./.env\n",
         )
         .unwrap();
-        assert!(destination(temporary.path(), &config).is_err());
+        assert!(destination(temporary.path(), &config.environment).is_err());
     }
 
     #[test]
@@ -539,7 +642,7 @@ mod tests {
         std::fs::write(workspace.join(".env.local"), "SECRET=keep\n").unwrap();
         symlink(".env.local", workspace.join(".env")).unwrap();
         let config: ProjectConfig = serde_yaml::from_str("services:\n  api: {}\n").unwrap();
-        assert!(destination(workspace, &config).is_err());
+        assert!(destination(workspace, &config.environment).is_err());
         assert_eq!(
             std::fs::read_to_string(workspace.join(".env.local")).unwrap(),
             "SECRET=keep\n"
