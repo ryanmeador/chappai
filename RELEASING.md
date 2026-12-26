@@ -64,10 +64,12 @@ versioned independently; Git tags use the CLI version.
 3. Run the **Release artifacts** workflow from `main` and enter `vX.Y.Z` in
    the **tag** field. With the GitHub CLI, use
    `gh workflow run release-artifacts.yml --ref main -f tag=vX.Y.Z`. The workflow
-   checks out the chosen tag and builds Linux and macOS archives for x86-64
-   and ARM64. It uploads workflow artifacts without publishing a release.
-4. Download the `chappai-release` artifact from the successful workflow run and
-   extract it. Verify all four archives in that directory:
+    checks out the chosen tag, builds and verifies the four Linux and macOS
+    archives, then stages a draft GitHub Release with those archives,
+    `SHA256SUMS`, and the matching notes from the tagged `CHANGELOG.md`.
+4. Open the draft from the workflow summary and verify that it has the correct
+    tag, notes, and five attachments. The `chappai-release` workflow artifact
+    also contains the files if you want to verify their checksums locally:
 
    ```sh
    sha256sum -c SHA256SUMS    # Linux
@@ -76,9 +78,7 @@ versioned independently; Git tags use the CLI version.
 
 5. From a clean checkout of the release commit, publish the CLI with
    `cargo publish --locked`.
-6. On GitHub, create a release for the existing tag. Use the corresponding
-   changelog section as release notes and attach all four `.tar.gz` files and
-   the `SHA256SUMS` file individually.
+6. Review the draft on GitHub and click **Publish release**.
 7. When releasing the plugin, publish the tested tarball with
    `npm publish --access public /absolute/path/to/opencode-chappai-X.Y.Z.tgz`.
    For a plugin-only release, skip the CLI tag, binary workflow, crates.io
