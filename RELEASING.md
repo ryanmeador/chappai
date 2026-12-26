@@ -43,8 +43,8 @@ versioned independently; Git tags use the CLI version.
    `node_modules/opencode-chappai` directory. Verify that the plugin loads, registers
    `chappai-setup`, and shows its panel after `server-rpc` approval in a supported
    desktop or web client. The tarball should include the server and GUI sources, the
-   canonical setup skill, `README.md`, and the root `LICENSE`. Keep the tested
-   tarball for publication; the `X.Y.Z` here is the **plugin** version.
+    canonical setup skill, `README.md`, and the root `LICENSE`. The `X.Y.Z`
+    here is the **plugin** version.
 4. To smoke-test a CLI binary archive locally, install the Rust target for
    your host with `rustup target add TARGET`, then run
    `bash scripts/package-release.sh TARGET target/release-artifacts` from the
@@ -57,7 +57,8 @@ versioned independently; Git tags use the CLI version.
 1. Verify that **Report a vulnerability** is visible on the repository’s
    **Security** tab; enable Private Vulnerability Reporting in repository
    settings if necessary. Make sure you can publish to both registries.
-   Authenticate directly with `cargo login` and `npm login` as needed.
+    Authenticate with `cargo login` as needed. For npm, configure the
+    [stage-only trusted publisher](#npm-trusted-publisher) once.
 2. Review and commit the release changes, ensure the workflow is on the default
    branch, and create and push an annotated `vX.Y.Z` tag at the release commit
    along with the branch. Wait for CI to pass on the tag.
@@ -79,16 +80,28 @@ versioned independently; Git tags use the CLI version.
 5. From a clean checkout of the release commit, publish the CLI with
    `cargo publish --locked`.
 6. Review the draft on GitHub and click **Publish release**.
-7. When releasing the plugin, publish the tested tarball with
-   `npm publish --access public /absolute/path/to/opencode-chappai-X.Y.Z.tgz`.
-   For a plugin-only release, skip the CLI tag, binary workflow, crates.io
-   publication, and GitHub Release.
+7. When releasing the plugin, run **Stage npm package** from `main` with the
+    same CLI tag. The workflow checks and packs the plugin, then submits the
+    tarball to npm for approval. Review the workflow's audit output and the
+    package under **Staged Packages** on npmjs.com, then click **Approve** and
+    complete 2FA. For a plugin-only release, skip the CLI tag, binary workflow,
+    crates.io publication, and GitHub Release; leave the workflow's **tag**
+    field blank to build the selected `main` commit.
 8. Verify the published channels from a clean environment: install the CLI
    with `cargo install --locked chappai --version X.Y.Z`, run `chappai --version`,
    and try `chappai --data-dir /path/to/scratch/data skill install --path /path/to/scratch/skills`.
    Verify and install a GitHub binary using the [README](README.md#prebuilt-binary).
    Install the published plugin with `opencode plugin add opencode-chappai@X.Y.Z`
-   (using the plugin version) and confirm the setup skill and panel are available.
+    (using the plugin version) and confirm the setup skill and panel are available.
+
+### npm trusted publisher
+
+In the npm settings for `opencode-chappai`, add a GitHub Actions trusted
+publisher for owner `ryanmeador`, repository `chappai`, and workflow filename
+`stage-npm.yml`. Leave the environment name blank and leave **Allow npm
+publish** and **Allow npm dist-tag** off. Run the workflow and approve its
+first staged release within npm's two-day verification window. The workflow
+gets a short-lived credential from npm through OIDC; it needs no npm token.
 
 ## Security Releases
 

@@ -1,0 +1,95 @@
+name: Stage npm package
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing CLI release tag (for example, v0.6.0); leave blank for a plugin-only release from main"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  pack:
+    if: github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Select release source
+        id: source
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+        run: |
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "ref=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
+          elif [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([-+][0-9A-Za-z.+-]+)?$ ]]; then
+            echo "ref=refs/tags/$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          else
+            echo "Enter a release tag such as v0.6.0, or leave it blank." >&2
+            exit 1
+          fi
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ steps.source.outputs.ref }}
+          persist-credentials: false
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          package-manager-cache: false
+      - name: Install dependencies and check the plugin
+        working-directory: integrations/opencode
+        run: |
+          npm ci
+          npm run check
+      - name: Audit production dependencies
+        id: audit
+        continue-on-error: true
+        working-directory: integrations/opencode
+        run: npm audit --omit=dev
+      - name: Pack the plugin
+        working-directory: integrations/opencode
+        shell: bash
+        env:
+          AUDIT_OUTCOME: ${{ steps.audit.outcome }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/npm-package"
+          npm pack --pack-destination "$RUNNER_TEMP/npm-package"
+          if [[ "$AUDIT_OUTCOME" != success ]]; then
+            echo "::warning::The npm audit did not pass. Review the audit log before approving this release."
+            echo "**Review before approving:** The npm audit did not pass. See the pack job's audit log." >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v6
+        with:
+          name: opencode-chappai-npm
+          path: ${{ runner.temp }}/npm-package/opencode-chappai-*.tgz
+          if-no-files-found: error
+
+  stage:
+    name: Submit tarball for npm approval
+    needs: pack
+    runs-on: ubuntu-24.04
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7
+        with:
+          name: opencode-chappai-npm
+          path: npm-package
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6
+        with:
+          node-version: '24'
+          registry-url: https://registry.npmjs.org
+          package-manager-cache: false
+      - name: Stage on npm
+        shell: bash
+        run: |
+          shopt -s nullglob
+          tarballs=(./npm-package/opencode-chappai-*.tgz)
+          if (( ${#tarballs[@]} != 1 )); then
+            echo "Expected one opencode-chappai tarball." >&2
+            exit 1
+          fi
+          npm stage publish "${tarballs[0]}" --access public --ignore-scripts
+          echo "Staged \`${tarballs[0]##*/}\`. Review and approve it under **Staged Packages** on [npmjs.com](https://www.npmjs.com/)." >> "$GITHUB_STEP_SUMMARY"
